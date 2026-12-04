@@ -212,8 +212,6 @@ export class InspectorController {
       this.matches = [bestIndex];
       this.matchIndex = 0;
       this.graphView.render(this.root, new Set(this.matches), this.flatRows);
-      const row = this.flatRows[bestIndex];
-      if (row) this.graphView.centerOnNode(row.node);
     }
   }
 
