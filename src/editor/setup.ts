@@ -129,14 +129,21 @@ export function createEditor(
       ? { initialContent: initialContentOrOptions, onChange: onChangeCb! }
       : initialContentOrOptions;
 
+  let cursorPathTimer: ReturnType<typeof setTimeout> | null = null;
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged) {
       options.onChange(update.state.doc.toString());
     }
     if (options.onCursorPath && (update.selectionSet || update.docChanged)) {
-      const pos = update.state.selection.main.head;
-      const path = findPathAtOffset(update.state, pos);
-      options.onCursorPath(path);
+      if (cursorPathTimer) clearTimeout(cursorPathTimer);
+      const state = update.state;
+      cursorPathTimer = setTimeout(() => {
+        cursorPathTimer = null;
+        if (state.doc.length > 1_000_000) return;
+        const pos = state.selection.main.head;
+        const path = findPathAtOffset(state, pos);
+        options.onCursorPath!(path);
+      }, 250);
     }
   });
 
