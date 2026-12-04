@@ -167,8 +167,18 @@ export class GraphInteractions {
     if (!Number.isInteger(index) || index < 0 || index >= this.flatRows.length) return;
 
     const fr = this.flatRows[index];
+    const anchorNode = fr.node;
+    const oldX = anchorNode.x;
+    const oldY = anchorNode.y;
     if (toggleRow(fr)) {
       this.onToggleRow(fr.row);
+      const dx = (oldX - anchorNode.x) * this.state.zoom;
+      const dy = (oldY - anchorNode.y) * this.state.zoom;
+      if (dx !== 0 || dy !== 0) {
+        this.state.panX += dx;
+        this.state.panY += dy;
+        this.applyTransform();
+      }
       if (restoreFocus) {
         this.svg.querySelector<SVGGElement>(`[data-row-index="${index}"][role="button"]`)?.focus();
       }
