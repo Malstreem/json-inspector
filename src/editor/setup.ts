@@ -129,10 +129,16 @@ export function createEditor(
       ? { initialContent: initialContentOrOptions, onChange: onChangeCb! }
       : initialContentOrOptions;
 
+  let changeTimer: ReturnType<typeof setTimeout> | null = null;
   let cursorPathTimer: ReturnType<typeof setTimeout> | null = null;
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged) {
-      options.onChange(update.state.doc.toString());
+      if (changeTimer) clearTimeout(changeTimer);
+      const doc = update.state.doc;
+      changeTimer = setTimeout(() => {
+        changeTimer = null;
+        options.onChange(doc.toString());
+      }, 200);
     }
     if (options.onCursorPath && (update.selectionSet || update.docChanged)) {
       if (cursorPathTimer) clearTimeout(cursorPathTimer);
