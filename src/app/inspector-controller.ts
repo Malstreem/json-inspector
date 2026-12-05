@@ -77,8 +77,8 @@ export class InspectorController {
       this.root = root;
       this.status.onError(null);
       this.status.onNodeCount(nodeCount);
-      this.status.onDocSize?.(new TextEncoder().encode(source).length);
-      this.status.onMaxDepth?.(computeJsonDepth(root.sourceValue));
+      this.status.onDocSize?.(typeof Blob !== 'undefined' ? new Blob([source]).size : source.length);
+      this.status.onMaxDepth?.(source.length > 1_000_000 ? 0 : computeJsonDepth(root.sourceValue));
       this.refresh();
     } catch (error) {
       if (revision !== this.documentRevision) return;
