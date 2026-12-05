@@ -156,8 +156,7 @@ function init(): () => void {
 
   let controller: InspectorController;
   const graphView = new GraphView(
-    requireElement<SVGSVGElement>('#graph-svg'),
-    requireElement<SVGGElement>('#graph-group'),
+    requireElement<HTMLCanvasElement>('#graph-canvas'),
     () => controller.refresh(),
     setCopyStatus,
     (path) => {

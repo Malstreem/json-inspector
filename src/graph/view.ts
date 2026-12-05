@@ -5,12 +5,13 @@ import type { JsonPath } from '../json/types';
 import { computeBounds, layoutNode } from './layout';
 import {
   createGraphRenderIndex,
-  renderGraph,
+  drawGraphToCanvas,
   type GraphRenderIndex,
 } from './render';
 
 export class GraphView {
-  private readonly group: SVGGElement;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D | null;
   private readonly interactions: GraphInteractions;
   private readonly copyControls: GraphCopyControls;
   private root: GraphNode | null = null;
@@ -20,21 +21,20 @@ export class GraphView {
   private isFilterMode = false;
 
   constructor(
-    svg: SVGSVGElement,
-    group: SVGGElement,
+    canvas: HTMLCanvasElement,
     onRowToggle: () => void,
     onCopyStatus: (message: string, isError: boolean) => void,
     onSelectPath?: (path: JsonPath) => void
   ) {
-    this.group = group;
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
     this.interactions = new GraphInteractions(
-      svg,
-      group,
+      canvas,
       onRowToggle,
       () => this.renderViewport(),
       onSelectPath
     );
-    this.copyControls = new GraphCopyControls(svg, onCopyStatus);
+    this.copyControls = new GraphCopyControls(canvas as unknown as SVGSVGElement, onCopyStatus);
   }
 
   render(
@@ -53,21 +53,37 @@ export class GraphView {
   }
 
   private renderViewport(updateGraphControls = false): void {
-    if (!this.root || !this.graphIndex) return;
-    const { svg, nodes } = renderGraph(
-      this.root,
+    if (!this.root || !this.graphIndex || !this.ctx) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const width = Math.max(1, Math.floor(rect.width));
+    const height = Math.max(1, Math.floor(rect.height));
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.floor(width * dpr);
+    const targetH = Math.floor(height * dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+
+    drawGraphToCanvas(
+      this.ctx,
+      width,
+      height,
+      dpr,
+      this.interactions.getState(),
       this.highlightIndices,
-      this.flatRows,
       this.interactions.getVisibleBounds(),
       this.graphIndex,
-      this.isFilterMode
+      this.isFilterMode,
+      this.interactions.getHoveredRowIndex(),
+      this.interactions.getSelectedNodeIndex()
     );
-    this.group.innerHTML = svg;
+
     if (updateGraphControls) {
       this.interactions.setFlatRows(this.flatRows);
-      this.interactions.setNodes(nodes);
+      this.interactions.setNodes(this.graphIndex.nodes);
       this.copyControls.setFlatRows(this.flatRows);
-      this.copyControls.setNodes(nodes);
+      this.copyControls.setNodes(this.graphIndex.nodes);
     }
   }
 
@@ -76,8 +92,12 @@ export class GraphView {
     this.highlightIndices = new Set();
     this.flatRows = [];
     this.graphIndex = null;
-    this.group.replaceChildren();
+    if (this.ctx) {
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    }
     this.interactions.setFlatRows([]);
+    this.interactions.setNodes([]);
     this.copyControls.setFlatRows([]);
     this.copyControls.setNodes([]);
   }

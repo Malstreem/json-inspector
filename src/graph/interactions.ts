@@ -1,5 +1,5 @@
 /**
- * Graph interaction handling: pan, zoom, search, click.
+ * Graph interaction handling: pan, zoom, hit-testing, click.
  */
 import {
   type GraphNode,
@@ -21,96 +21,136 @@ const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.15;
 
 export class GraphInteractions {
-  private readonly svg: SVGSVGElement;
-  private readonly group: SVGGElement;
+  private readonly canvas: HTMLCanvasElement;
   private state: ViewportState = { panX: 40, panY: 40, zoom: 1 };
   private isPanning = false;
+  private didPan = false;
   private panStart = { x: 0, y: 0 };
   private readonly onToggleRow: (row: Row) => void;
   private readonly onViewportChange: () => void;
   private readonly onSelectPath?: (path: JsonPath) => void;
   private flatRows: FlatRow[] = [];
   private nodes: GraphNode[] = [];
+  private rowIndices = new Map<Row, number>();
+  private hoveredRowIndex = -1;
+  private selectedNodeIndex = -1;
   private readonly eventController = new AbortController();
   private readonly resizeObserver: ResizeObserver;
   private viewportFrame: number | null = null;
 
   constructor(
-    svg: SVGSVGElement,
-    group: SVGGElement,
+    canvas: HTMLCanvasElement,
     onToggleRow: (row: Row) => void,
     onViewportChange: () => void,
     onSelectPath?: (path: JsonPath) => void
   ) {
-    this.svg = svg;
-    this.group = group;
+    this.canvas = canvas;
     this.onToggleRow = onToggleRow;
     this.onViewportChange = onViewportChange;
     this.onSelectPath = onSelectPath;
     this.resizeObserver = new ResizeObserver(() => this.scheduleViewportChange());
-    this.resizeObserver.observe(svg);
+    this.resizeObserver.observe(canvas);
     this.bindEvents();
     this.applyTransform();
   }
 
   setFlatRows(rows: FlatRow[]): void {
     this.flatRows = rows;
+    this.rowIndices = new Map(rows.map((fr, idx) => [fr.row, idx]));
   }
 
   setNodes(nodes: GraphNode[]): void {
     this.nodes = nodes;
   }
 
+  getState(): ViewportState {
+    return this.state;
+  }
+
+  getHoveredRowIndex(): number {
+    return this.hoveredRowIndex;
+  }
+
+  getSelectedNodeIndex(): number {
+    return this.selectedNodeIndex;
+  }
+
   private bindEvents(): void {
     const { signal } = this.eventController;
 
-    // Pan
-    this.svg.addEventListener('mousedown', this.onMouseDown, { signal });
+    this.canvas.addEventListener('mousedown', this.onMouseDown, { signal });
     document.addEventListener('mousemove', this.onMouseMove, { signal });
     document.addEventListener('mouseup', this.onMouseUp, { signal });
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false, signal });
+    this.canvas.addEventListener('click', this.onClick, { signal });
+    this.canvas.addEventListener('dblclick', this.onDoubleClick, { signal });
+    this.canvas.addEventListener('touchstart', this.onTouchStart, { passive: false, signal });
+    this.canvas.addEventListener('touchmove', this.onTouchMove, { passive: false, signal });
+    this.canvas.addEventListener('touchend', this.onTouchEnd, { signal });
+  }
 
-    // Zoom
-    this.svg.addEventListener('wheel', this.onWheel, { passive: false, signal });
+  private hitTest(clientX: number, clientY: number): { nodeIndex: number; rowIndex: number } | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const gx = (clientX - rect.left - this.state.panX) / this.state.zoom;
+    const gy = (clientY - rect.top - this.state.panY) / this.state.zoom;
 
-    // Click (event delegation for row toggles)
-    this.svg.addEventListener('click', this.onClick, { signal });
-    this.svg.addEventListener('dblclick', this.onDoubleClick, { signal });
-    this.svg.addEventListener('keydown', this.onKeyDown, { signal });
-
-    // Touch support
-    this.svg.addEventListener('touchstart', this.onTouchStart, { passive: false, signal });
-    this.svg.addEventListener('touchmove', this.onTouchMove, { passive: false, signal });
-    this.svg.addEventListener('touchend', this.onTouchEnd, { signal });
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const node = this.nodes[i];
+      if (gx >= node.x && gx <= node.x + node.width && gy >= node.y && gy <= node.y + node.height) {
+        if (node.isPill) {
+          const rowIndex = this.rowIndices.get(node.rows[0]) ?? -1;
+          return { nodeIndex: i, rowIndex };
+        }
+        const relY = gy - node.y - 10; // PAD_Y = 10
+        const localRow = Math.floor(relY / 26); // ROW_H = 26
+        if (localRow >= 0 && localRow < node.rows.length) {
+          const rowIndex = this.rowIndices.get(node.rows[localRow]) ?? -1;
+          return { nodeIndex: i, rowIndex };
+        }
+        return { nodeIndex: i, rowIndex: -1 };
+      }
+    }
+    return null;
   }
 
   private onMouseDown = (e: MouseEvent): void => {
-    // Let graph items handle their own clicks without starting a pan.
-    if (!(e.target instanceof Element)) return;
-    const target = e.target;
-    if (target.closest('[data-row-index], [data-node-index]')) return;
-
     this.isPanning = true;
+    this.didPan = false;
     this.panStart = { x: e.clientX - this.state.panX, y: e.clientY - this.state.panY };
-    this.svg.style.cursor = 'grabbing';
-    e.preventDefault();
+    this.canvas.style.cursor = 'grabbing';
   };
 
   private onMouseMove = (e: MouseEvent): void => {
-    if (!this.isPanning) return;
-    this.state.panX = e.clientX - this.panStart.x;
-    this.state.panY = e.clientY - this.panStart.y;
-    this.applyTransform();
+    if (this.isPanning) {
+      const nextX = e.clientX - this.panStart.x;
+      const nextY = e.clientY - this.panStart.y;
+      if (Math.abs(nextX - this.state.panX) > 2 || Math.abs(nextY - this.state.panY) > 2) {
+        this.didPan = true;
+      }
+      this.state.panX = nextX;
+      this.state.panY = nextY;
+      this.applyTransform();
+      return;
+    }
+
+    const hit = this.hitTest(e.clientX, e.clientY);
+    const nextHover = hit ? hit.rowIndex : -1;
+    this.canvas.style.cursor = hit ? 'pointer' : 'grab';
+    if (nextHover !== this.hoveredRowIndex) {
+      this.hoveredRowIndex = nextHover;
+      this.scheduleViewportChange();
+    }
   };
 
   private onMouseUp = (): void => {
     if (!this.isPanning) return;
     this.isPanning = false;
-    this.svg.style.cursor = '';
+    this.canvas.style.cursor = '';
   };
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    const rect = this.svg.getBoundingClientRect();
+    const rect = this.canvas.getBoundingClientRect();
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
 
@@ -119,76 +159,53 @@ export class GraphInteractions {
   };
 
   private onClick = (e: MouseEvent): void => {
-    if (!(e.target instanceof Element)) return;
-    const target = e.target;
-    const rowEl = target.closest('[data-row-index]');
-    if (rowEl) {
-      const index = Number(rowEl.getAttribute('data-row-index'));
-      if (Number.isInteger(index) && index >= 0 && index < this.flatRows.length) {
-        const fr = this.flatRows[index];
-        this.onSelectPath?.(fr.path);
+    if (this.didPan) return;
+    const hit = this.hitTest(e.clientX, e.clientY);
+    if (!hit) {
+      if (this.selectedNodeIndex !== -1) {
+        this.selectedNodeIndex = -1;
+        this.scheduleViewportChange();
       }
-      this.toggleRowAtElement(rowEl, false);
       return;
     }
 
-    const nodeEl = target.closest<SVGGElement>('[data-node-index]');
-    if (nodeEl) {
-      const index = Number(nodeEl.dataset.nodeIndex);
-      if (Number.isInteger(index) && index >= 0 && index < this.nodes.length) {
-        const node = this.nodes[index];
-        if (node) this.onSelectPath?.(node.path);
+    this.selectedNodeIndex = hit.nodeIndex;
+    if (hit.rowIndex >= 0 && hit.rowIndex < this.flatRows.length) {
+      const fr = this.flatRows[hit.rowIndex];
+      this.onSelectPath?.(fr.path);
+      const anchorNode = fr.node;
+      const oldX = anchorNode.x;
+      const oldY = anchorNode.y;
+      if (toggleRow(fr)) {
+        this.onToggleRow(fr.row);
+        const dx = (oldX - anchorNode.x) * this.state.zoom;
+        const dy = (oldY - anchorNode.y) * this.state.zoom;
+        if (dx !== 0 || dy !== 0) {
+          this.state.panX += dx;
+          this.state.panY += dy;
+          this.applyTransform();
+        }
+        return;
       }
+    } else {
+      const node = this.nodes[hit.nodeIndex];
+      if (node) this.onSelectPath?.(node.path);
     }
+    this.scheduleViewportChange();
   };
 
   private onDoubleClick = (e: MouseEvent): void => {
-    if (!(e.target instanceof Element)) return;
-    const nodeEl = e.target.closest<SVGGElement>('[data-node-index]');
-    if (!nodeEl) return;
-    const index = Number(nodeEl.dataset.nodeIndex);
-    if (!Number.isInteger(index) || index < 0 || index >= this.nodes.length) return;
-    const node = this.nodes[index];
+    const hit = this.hitTest(e.clientX, e.clientY);
+    if (!hit) return;
+    const node = this.nodes[hit.nodeIndex];
     if (node) this.centerOnNode(node);
   };
-
-  private onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    if (!(e.target instanceof Element)) return;
-    const rowEl = e.target.closest('[data-row-index][role="button"]');
-    if (!rowEl) return;
-
-    e.preventDefault();
-    this.toggleRowAtElement(rowEl, true);
-  };
-
-  private toggleRowAtElement(element: Element, restoreFocus: boolean): void {
-    const index = Number(element.getAttribute('data-row-index'));
-    if (!Number.isInteger(index) || index < 0 || index >= this.flatRows.length) return;
-
-    const fr = this.flatRows[index];
-    const anchorNode = fr.node;
-    const oldX = anchorNode.x;
-    const oldY = anchorNode.y;
-    if (toggleRow(fr)) {
-      this.onToggleRow(fr.row);
-      const dx = (oldX - anchorNode.x) * this.state.zoom;
-      const dy = (oldY - anchorNode.y) * this.state.zoom;
-      if (dx !== 0 || dy !== 0) {
-        this.state.panX += dx;
-        this.state.panY += dy;
-        this.applyTransform();
-      }
-      if (restoreFocus) {
-        this.svg.querySelector<SVGGElement>(`[data-row-index="${index}"][role="button"]`)?.focus();
-      }
-    }
-  }
 
   private onTouchStart = (e: TouchEvent): void => {
     if (e.touches.length === 1) {
       const touch = e.touches[0];
       this.isPanning = true;
+      this.didPan = false;
       this.panStart = { x: touch.clientX - this.state.panX, y: touch.clientY - this.state.panY };
     }
   };
@@ -197,6 +214,7 @@ export class GraphInteractions {
     if (!this.isPanning || e.touches.length !== 1) return;
     e.preventDefault();
     const touch = e.touches[0];
+    this.didPan = true;
     this.state.panX = touch.clientX - this.panStart.x;
     this.state.panY = touch.clientY - this.panStart.y;
     this.applyTransform();
@@ -207,11 +225,7 @@ export class GraphInteractions {
   };
 
   private applyTransform(): void {
-    this.group.setAttribute(
-      'transform',
-      `translate(${this.state.panX}, ${this.state.panY}) scale(${this.state.zoom})`
-    );
-    const parent = this.svg.parentElement;
+    const parent = this.canvas.parentElement;
     if (parent) {
       const gridSize = Math.max(12, Math.min(96, Math.round(24 * this.state.zoom)));
       parent.style.backgroundPosition = `${this.state.panX}px ${this.state.panY}px`;
@@ -229,7 +243,7 @@ export class GraphInteractions {
   }
 
   getVisibleBounds(): BoundingBox {
-    const { width, height } = this.svg.getBoundingClientRect();
+    const { width, height } = this.canvas.getBoundingClientRect();
     if (width <= 0 || height <= 0) {
       return {
         minX: -Infinity,
@@ -265,50 +279,37 @@ export class GraphInteractions {
     this.applyTransform();
   }
 
-  /** Zoom in by one step */
   zoomIn(): void {
-    const rect = this.svg.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    this.zoomAtPoint(this.state.zoom + ZOOM_STEP, cx, cy);
+    const { width, height } = this.canvas.getBoundingClientRect();
+    this.zoomAtPoint(this.state.zoom + ZOOM_STEP, width / 2, height / 2);
   }
 
-  /** Zoom out by one step */
   zoomOut(): void {
-    const rect = this.svg.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    this.zoomAtPoint(this.state.zoom - ZOOM_STEP, cx, cy);
+    const { width, height } = this.canvas.getBoundingClientRect();
+    this.zoomAtPoint(this.state.zoom - ZOOM_STEP, width / 2, height / 2);
   }
 
-  /** Fit the entire graph into the viewport */
   fitToView(bounds: BoundingBox): void {
-    const rect = this.svg.getBoundingClientRect();
-    const padding = 60;
-    const availW = rect.width - padding * 2;
-    const availH = rect.height - padding * 2;
-
-    if (bounds.width === 0 || bounds.height === 0) {
+    const { width: availW, height: availH } = this.canvas.getBoundingClientRect();
+    if (availW <= 0 || availH <= 0 || bounds.width <= 0 || bounds.height <= 0) {
       this.state = { panX: 40, panY: 40, zoom: 1 };
     } else {
-      const scaleX = availW / bounds.width;
-      const scaleY = availH / bounds.height;
-      const zoom = Math.min(scaleX, scaleY, 1.5);
-
+      const padding = 40;
+      const scaleX = (availW - padding * 2) / bounds.width;
+      const scaleY = (availH - padding * 2) / bounds.height;
+      const zoom = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(scaleX, scaleY)));
       this.state.zoom = zoom;
       this.state.panX = padding - bounds.minX * zoom + (availW - bounds.width * zoom) / 2;
       this.state.panY = padding - bounds.minY * zoom + (availH - bounds.height * zoom) / 2;
     }
-
     this.applyTransform();
   }
 
-  /** Center the view on a specific node */
   centerOnNode(node: GraphNode): void {
-    const rect = this.svg.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-
+    const { width, height } = this.canvas.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+    const cx = width / 2;
+    const cy = height / 2;
     this.state.panX = cx - (node.x + node.width / 2) * this.state.zoom;
     this.state.panY = cy - (node.y + node.height / 2) * this.state.zoom;
     this.applyTransform();
@@ -321,6 +322,5 @@ export class GraphInteractions {
       cancelAnimationFrame(this.viewportFrame);
       this.viewportFrame = null;
     }
-    this.svg.style.cursor = '';
   }
 }

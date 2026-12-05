@@ -338,3 +338,173 @@ export function exportSVG(
   ${svgContent}
 </svg>`;
 }
+
+export interface CanvasTransform {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
+/**
+ * Draw the visible graph onto a 2D Canvas context.
+ */
+export function drawGraphToCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  dpr: number,
+  transform: CanvasTransform,
+  highlightIndices: Set<number>,
+  viewport: BoundingBox,
+  graphIndex: GraphRenderIndex,
+  isFilterMode: boolean = false,
+  hoveredRowIndex: number = -1,
+  selectedNodeIndex: number = -1
+): void {
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  ctx.translate(transform.panX, transform.panY);
+  ctx.scale(transform.zoom, transform.zoom);
+
+  const rowIndices = graphIndex.rowIndices;
+  const nodes = graphIndex.nodeSpatialIndex
+    .query(viewport)
+    .sort((a, b) => graphIndex.nodeIndices.get(a)! - graphIndex.nodeIndices.get(b)!);
+  const edges = graphIndex.edgeSpatialIndex.query(viewport);
+
+  // 1. Draw edges behind nodes
+  ctx.lineWidth = 1.5;
+  for (const { parent, rowIndex, child } of edges) {
+    const parentHasMatch = parent.rows.some((r) => {
+      const idx = rowIndices.get(r);
+      return idx !== undefined && highlightIndices.has(idx);
+    });
+    const childHasMatch = child.rows.some((r) => {
+      const idx = rowIndices.get(r);
+      return idx !== undefined && highlightIndices.has(idx);
+    });
+    const edgeDimmed = isFilterMode && highlightIndices.size > 0 && (!parentHasMatch || !childHasMatch);
+
+    const x1 = parent.x + parent.width;
+    const y1 = parent.y + PAD_Y + rowIndex * ROW_H + ROW_H / 2;
+    const x2 = child.x;
+    const y2 = child.y + child.height / 2;
+    const dx = (x2 - x1) * 0.5;
+
+    ctx.globalAlpha = edgeDimmed ? 0.15 : 1;
+    ctx.strokeStyle = EDGE_COLOR;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.bezierCurveTo(x1 + dx, y1, x2 - dx, y2, x2, y2);
+    ctx.stroke();
+  }
+
+  // 2. Draw nodes
+  const fontMono = '12.5px "JetBrains Mono", "Fira Code", monospace';
+  ctx.textBaseline = 'middle';
+
+  for (const node of nodes) {
+    const nodeIndex = graphIndex.nodeIndices.get(node)!;
+    const hasMatch = node.rows.some((r) => {
+      const idx = rowIndices.get(r);
+      return idx !== undefined && highlightIndices.has(idx);
+    });
+    const isDimmed = isFilterMode && highlightIndices.size > 0 && !hasMatch;
+    ctx.globalAlpha = isDimmed ? 0.2 : 1;
+
+    if (node.isPill) {
+      const rowIndex = rowIndices.get(node.rows[0]);
+      const isHighlighted = rowIndex !== undefined && highlightIndices.has(rowIndex);
+      const isSelected = nodeIndex === selectedNodeIndex;
+
+      ctx.fillStyle = isHighlighted ? HIGHLIGHT_COLOR : PILL_BG;
+      ctx.strokeStyle = isSelected ? '#a78bfa' : STROKE_COLOR;
+      ctx.lineWidth = isSelected ? 2 : STROKE_W;
+      ctx.beginPath();
+      ctx.roundRect(node.x, node.y, node.width, node.height, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = fontMono;
+      ctx.fillStyle = isHighlighted ? '#000000' : getValueColor(node.rows[0].sourceValue, false);
+      ctx.textAlign = 'center';
+      ctx.fillText(node.rows[0].value, node.x + node.width / 2, node.y + node.height / 2);
+      continue;
+    }
+
+    // Card node
+    const fill = DEPTH_COLORS[node.depth % DEPTH_COLORS.length];
+    const accent = DEPTH_ACCENTS[node.depth % DEPTH_ACCENTS.length];
+    const isSelected = nodeIndex === selectedNodeIndex;
+
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = isSelected ? '#a78bfa' : STROKE_COLOR;
+    ctx.lineWidth = isSelected ? 2 : STROKE_W;
+    ctx.beginPath();
+    ctx.roundRect(node.x, node.y, node.width, node.height, BORDER_R);
+    ctx.fill();
+    ctx.stroke();
+
+    // Top accent stripe
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.roundRect(node.x + 1, node.y + 1, node.width - 2, 3, [BORDER_R, BORDER_R, 0, 0]);
+    ctx.fill();
+
+    // Rows
+    ctx.font = fontMono;
+    for (let i = 0; i < node.rows.length; i++) {
+      const row = node.rows[i];
+      const ry = node.y + PAD_Y + i * ROW_H;
+      const rowIndex = rowIndices.get(row) ?? -1;
+      const isHighlighted = rowIndex !== -1 && highlightIndices.has(rowIndex);
+      const isHovered = rowIndex !== -1 && rowIndex === hoveredRowIndex;
+      const isExp = isExpandable(row);
+
+      if (isHighlighted) {
+        ctx.fillStyle = 'rgba(255, 215, 0, 0.16)';
+        ctx.beginPath();
+        ctx.roundRect(node.x + 4, ry, node.width - 8, ROW_H, 5);
+        ctx.fill();
+      } else if (isHovered) {
+        ctx.fillStyle = 'rgba(167, 139, 250, 0.08)';
+        ctx.beginPath();
+        ctx.roundRect(node.x + 4, ry, node.width - 8, ROW_H, 5);
+        ctx.fill();
+      }
+
+      const textY = ry + ROW_H / 2;
+      let textX = node.x + PAD_X;
+
+      if (isExp) {
+        ctx.fillStyle = accent;
+        ctx.textAlign = 'left';
+        ctx.fillText(row.isExpanded ? '▼' : '▶', textX, textY);
+        textX += 16;
+      }
+
+      if (row.key) {
+        ctx.fillStyle = KEY_COLOR;
+        ctx.textAlign = 'left';
+        const keyText = `${row.key}: `;
+        ctx.fillText(keyText, textX, textY);
+        textX += ctx.measureText(keyText).width;
+      }
+
+      ctx.fillStyle = getValueColor(row.sourceValue, isExp);
+      ctx.textAlign = 'left';
+      ctx.fillText(row.value, textX, textY);
+
+      if (isExp && row.isExpanded) {
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        ctx.arc(node.x + node.width, textY, isHovered ? 4.5 : 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  ctx.restore();
+}
