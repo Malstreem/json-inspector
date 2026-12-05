@@ -238,11 +238,13 @@ input {
 }
 
 .pane-header {
-  height: var(--pane-header-h);
+  min-height: var(--pane-header-h);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px;
+  gap: 4px;
+  padding: 2px 8px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -332,14 +334,9 @@ input {
 /* ===== Pane Actions ===== */
 .pane-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
-  overflow-x: auto;
-  scrollbar-width: none;
   min-width: 0;
-}
-
-.pane-actions::-webkit-scrollbar {
-  display: none;
 }
 
 .text-btn {
