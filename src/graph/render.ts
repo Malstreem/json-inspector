@@ -439,6 +439,15 @@ export function drawGraphToCanvas(
     const accent = DEPTH_ACCENTS[node.depth % DEPTH_ACCENTS.length];
     const isSelected = nodeIndex === selectedNodeIndex;
 
+    ctx.save();
+    if (isSelected) {
+      ctx.shadowColor = 'rgba(167, 139, 250, 0.65)';
+      ctx.shadowBlur = 14;
+    } else {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 4;
+    }
     ctx.fillStyle = fill;
     ctx.strokeStyle = isSelected ? '#a78bfa' : STROKE_COLOR;
     ctx.lineWidth = isSelected ? 2 : STROKE_W;
@@ -446,6 +455,7 @@ export function drawGraphToCanvas(
     ctx.roundRect(node.x, node.y, node.width, node.height, BORDER_R);
     ctx.fill();
     ctx.stroke();
+    ctx.restore();
 
     // Top accent stripe
     ctx.fillStyle = accent;
@@ -464,10 +474,13 @@ export function drawGraphToCanvas(
       const isExp = isExpandable(row);
 
       if (isHighlighted) {
-        ctx.fillStyle = 'rgba(255, 215, 0, 0.16)';
+        ctx.fillStyle = 'rgba(255, 215, 0, 0.2)';
+        ctx.strokeStyle = 'rgba(255, 215, 0, 0.7)';
+        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(node.x + 4, ry, node.width - 8, ROW_H, 5);
         ctx.fill();
+        ctx.stroke();
       } else if (isHovered) {
         ctx.fillStyle = 'rgba(167, 139, 250, 0.08)';
         ctx.beginPath();
