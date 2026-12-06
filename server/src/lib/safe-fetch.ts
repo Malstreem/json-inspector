@@ -1,18 +1,9 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { HTTP_STATUS, LIMITS } from '../constants.js';
+import { SafeFetchError } from './errors.js';
 
-const DEFAULT_TIMEOUT_MS = 10_000;
-const DEFAULT_MAX_BYTES = 5 * 1024 * 1024; // 5MB
-
-export class SafeFetchError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = 'SafeFetchError';
-    this.status = status;
-  }
-}
+export { SafeFetchError };
 
 /**
  * Returns true if an IPv4 or IPv6 address belongs to a private, loopback, or link-local range.
@@ -66,21 +57,21 @@ export async function validatePublicUrl(
   try {
     target = new URL(rawUrl);
   } catch {
-    throw new SafeFetchError('Invalid URL', 400);
+    throw new SafeFetchError('Invalid URL', HTTP_STATUS.BAD_REQUEST);
   }
 
   if (target.protocol !== 'http:' && target.protocol !== 'https:') {
-    throw new SafeFetchError('Only http/https URLs are allowed', 400);
+    throw new SafeFetchError('Only http/https URLs are allowed', HTTP_STATUS.BAD_REQUEST);
   }
 
   const hostname = target.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
-    throw new SafeFetchError('Private or local hosts are not allowed', 403);
+    throw new SafeFetchError('Private or local hosts are not allowed', HTTP_STATUS.FORBIDDEN);
   }
 
   if (isIP(hostname) !== 0) {
     if (isPrivateIp(hostname)) {
-      throw new SafeFetchError('Private or local IP addresses are not allowed', 403);
+      throw new SafeFetchError('Private or local IP addresses are not allowed', HTTP_STATUS.FORBIDDEN);
     }
     return target;
   }
@@ -89,11 +80,11 @@ export async function validatePublicUrl(
   try {
     addresses = await resolveHost(hostname);
   } catch {
-    throw new SafeFetchError('Could not resolve target hostname', 502);
+    throw new SafeFetchError('Could not resolve target hostname', HTTP_STATUS.BAD_GATEWAY);
   }
 
   if (addresses.length === 0 || addresses.some(isPrivateIp)) {
-    throw new SafeFetchError('Target resolves to a private or local IP address', 403);
+    throw new SafeFetchError('Target resolves to a private or local IP address', HTTP_STATUS.FORBIDDEN);
   }
 
   return target;
@@ -105,7 +96,7 @@ export async function validatePublicUrl(
 async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   const declaredLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new SafeFetchError(`Remote response exceeds ${maxBytes} byte limit`, 413);
+    throw new SafeFetchError(`Remote response exceeds ${maxBytes} byte limit`, HTTP_STATUS.PAYLOAD_TOO_LARGE);
   }
 
   if (!response.body) {
@@ -122,7 +113,7 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
     totalBytes += value.byteLength;
     if (totalBytes > maxBytes) {
       await reader.cancel();
-      throw new SafeFetchError(`Remote response exceeds ${maxBytes} byte limit`, 413);
+      throw new SafeFetchError(`Remote response exceeds ${maxBytes} byte limit`, HTTP_STATUS.PAYLOAD_TOO_LARGE);
     }
     chunks.push(value);
   }
@@ -145,8 +136,8 @@ export async function safeFetchJsonText(
     resolveHost?: (hostname: string) => Promise<string[]>;
   }
 ): Promise<{ status: number; ok: boolean; body: string }> {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES;
+  const timeoutMs = options?.timeoutMs ?? LIMITS.FETCH_TIMEOUT_MS;
+  const maxBytes = options?.maxBytes ?? LIMITS.MAX_FETCH_BYTES;
   const fetchImpl = options?.fetchImpl ?? fetch;
 
   const target = await validatePublicUrl(rawUrl, options?.resolveHost);
@@ -161,7 +152,7 @@ export async function safeFetchJsonText(
   } catch (err) {
     if (err instanceof SafeFetchError) throw err;
     const message = err instanceof Error ? err.message : 'Fetch failed';
-    throw new SafeFetchError(message, 502);
+    throw new SafeFetchError(message, HTTP_STATUS.BAD_GATEWAY);
   }
 
   const body = await readBoundedText(response, maxBytes);

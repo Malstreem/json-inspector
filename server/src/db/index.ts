@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
+import { LIMITS } from '../constants.js';
 import * as schema from './schema.js';
 
 const connectionString = process.env.DATABASE_URL;
@@ -9,9 +10,9 @@ if (!connectionString) {
 
 export const pool = new pg.Pool({
   connectionString,
-  max: 10,
-  idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 5_000,
+  max: LIMITS.DB_POOL_MAX,
+  idleTimeoutMillis: LIMITS.DB_IDLE_TIMEOUT_MS,
+  connectionTimeoutMillis: LIMITS.DB_CONNECT_TIMEOUT_MS,
 });
 
 pool.on('error', (err) => {

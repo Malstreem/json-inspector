@@ -1,6 +1,7 @@
 import { serve } from '@hono/node-server';
 import { eq } from 'drizzle-orm';
 import { createApp, type SnippetRepository } from './app.js';
+import { DEFAULTS } from './constants.js';
 import { checkDbHealth, closeDb, db } from './db/index.js';
 import { sharedSnippets } from './db/schema.js';
 
@@ -24,7 +25,7 @@ const app = createApp({
   corsOrigin: process.env.CORS_ORIGIN?.split(',').map((o) => o.trim()).filter(Boolean),
 });
 
-const port = Number(process.env.PORT ?? 8787);
+const port = Number(process.env.PORT ?? DEFAULTS.PORT);
 const server = serve({ fetch: app.fetch, port }, () => {
   console.log(`JSON Inspector API listening on http://localhost:${port}`);
 });

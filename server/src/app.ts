@@ -4,10 +4,9 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { SafeFetchError, safeFetchJsonText } from './lib/safe-fetch.js';
-
-export const MAX_SHARE_BYTES = 10 * 1024 * 1024; // 10MB
-const SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{6,32}$/;
+import { DEFAULTS, HTTP_STATUS, LIMITS, PATTERNS } from './constants.js';
+import { isUniqueViolation, SafeFetchError } from './lib/errors.js';
+import { safeFetchJsonText } from './lib/safe-fetch.js';
 
 export interface StoredSnippet {
   id: string;
@@ -30,20 +29,16 @@ export interface AppDependencies {
 }
 
 const shareSchema = z.object({
-  title: z.string().trim().min(1).max(120).optional(),
+  title: z.string().trim().min(1).max(LIMITS.MAX_TITLE_LENGTH).optional(),
   data: z.unknown().refine((val) => val !== undefined, {
     message: 'JSON data is required',
   }),
 });
 
-function isUniqueViolation(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && 'code' in err && err.code === '23505';
-}
-
 export function createApp(deps: AppDependencies): Hono {
   const app = new Hono();
   const fetchJson = deps.fetchJsonText ?? safeFetchJsonText;
-  const corsOrigin = deps.corsOrigin ?? process.env.CORS_ORIGIN ?? 'http://localhost:3000';
+  const corsOrigin = deps.corsOrigin ?? process.env.CORS_ORIGIN ?? DEFAULTS.CORS_ORIGIN;
 
   app.use('/api/*', logger());
   app.use(
@@ -57,25 +52,31 @@ export function createApp(deps: AppDependencies): Hono {
 
   app.onError((err, c) => {
     if (err instanceof SafeFetchError) {
-      return c.json({ error: err.message }, err.status as 400 | 403 | 413 | 502);
+      return c.json({ error: err.message }, err.status);
     }
     console.error('Unhandled API error:', err);
-    return c.json({ error: 'Internal server error' }, 500);
+    return c.json({ error: 'Internal server error' }, HTTP_STATUS.INTERNAL_SERVER_ERROR);
   });
 
   app.get('/api/health', async (c) => {
     const dbOk = await deps.checkHealth();
     if (!dbOk) {
-      return c.json({ ok: false, service: 'json-inspector-server', database: 'unreachable' }, 503);
+      return c.json(
+        { ok: false, service: DEFAULTS.SERVICE_NAME, database: 'unreachable' },
+        HTTP_STATUS.SERVICE_UNAVAILABLE
+      );
     }
-    return c.json({ ok: true, service: 'json-inspector-server', database: 'connected' });
+    return c.json(
+      { ok: true, service: DEFAULTS.SERVICE_NAME, database: 'connected' },
+      HTTP_STATUS.OK
+    );
   });
 
   app.post(
     '/api/share',
     bodyLimit({
-      maxSize: MAX_SHARE_BYTES,
-      onError: (c) => c.json({ error: 'Payload exceeds 10MB limit' }, 413),
+      maxSize: LIMITS.MAX_SHARE_BYTES,
+      onError: (c) => c.json({ error: 'Payload exceeds 10MB limit' }, HTTP_STATUS.PAYLOAD_TOO_LARGE),
     }),
     async (c) => {
       const rawText = await c.req.text();
@@ -85,16 +86,19 @@ export function createApp(deps: AppDependencies): Hono {
       try {
         rawBody = JSON.parse(rawText);
       } catch {
-        return c.json({ error: 'Invalid JSON body' }, 400);
+        return c.json({ error: 'Invalid JSON body' }, HTTP_STATUS.BAD_REQUEST);
       }
 
       const parsed = shareSchema.safeParse(rawBody);
       if (!parsed.success) {
-        return c.json({ error: 'Invalid request body', details: parsed.error.flatten() }, 400);
+        return c.json(
+          { error: 'Invalid request body', details: parsed.error.flatten() },
+          HTTP_STATUS.BAD_REQUEST
+        );
       }
 
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const id = randomBytes(6).toString('base64url');
+      for (let attempt = 0; attempt < LIMITS.ID_GENERATION_RETRIES; attempt++) {
+        const id = randomBytes(LIMITS.SHARE_ID_BYTES).toString('base64url');
         try {
           await deps.repo.insert({
             id,
@@ -102,45 +106,48 @@ export function createApp(deps: AppDependencies): Hono {
             data: parsed.data.data,
             sizeBytes,
           });
-          return c.json({ id, sizeBytes }, 201);
+          return c.json({ id, sizeBytes }, HTTP_STATUS.CREATED);
         } catch (err) {
-          if (isUniqueViolation(err) && attempt < 2) continue;
+          if (isUniqueViolation(err) && attempt < LIMITS.ID_GENERATION_RETRIES - 1) continue;
           throw err;
         }
       }
 
-      return c.json({ error: 'Could not allocate unique snippet ID' }, 500);
+      return c.json({ error: 'Could not allocate unique snippet ID' }, HTTP_STATUS.INTERNAL_SERVER_ERROR);
     }
   );
 
   app.get('/api/share/:id', async (c) => {
     const id = c.req.param('id');
-    if (!SHARE_ID_PATTERN.test(id)) {
-      return c.json({ error: 'Invalid snippet ID format' }, 400);
+    if (!PATTERNS.SHARE_ID.test(id)) {
+      return c.json({ error: 'Invalid snippet ID format' }, HTTP_STATUS.BAD_REQUEST);
     }
 
     const row = await deps.repo.findById(id);
     if (!row) {
-      return c.json({ error: 'Snippet not found' }, 404);
+      return c.json({ error: 'Snippet not found' }, HTTP_STATUS.NOT_FOUND);
     }
 
-    return c.json({
-      id: row.id,
-      title: row.title,
-      data: row.data,
-      sizeBytes: row.sizeBytes,
-      createdAt: row.createdAt,
-    });
+    return c.json(
+      {
+        id: row.id,
+        title: row.title,
+        data: row.data,
+        sizeBytes: row.sizeBytes,
+        createdAt: row.createdAt,
+      },
+      HTTP_STATUS.OK
+    );
   });
 
   app.get('/api/fetch', async (c) => {
     const rawUrl = c.req.query('url');
     if (!rawUrl) {
-      return c.json({ error: 'Missing url query parameter' }, 400);
+      return c.json({ error: 'Missing url query parameter' }, HTTP_STATUS.BAD_REQUEST);
     }
 
     const result = await fetchJson(rawUrl);
-    return c.json(result);
+    return c.json(result, HTTP_STATUS.OK);
   });
 
   return app;
