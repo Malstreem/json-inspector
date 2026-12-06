@@ -11,6 +11,10 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.*
+!.env.example
+!server/.env.example
 *.zip
 playwright-report
 test-results
