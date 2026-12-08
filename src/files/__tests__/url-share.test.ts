@@ -4,7 +4,9 @@ import {
   stringToBase64Url,
   base64UrlToString,
   createShareUrl,
+  createShortShareUrl,
   getJsonFromHash,
+  getShareIdFromUrl,
 } from '../url-share';
 
 describe('url-share', () => {
@@ -43,5 +45,14 @@ describe('url-share', () => {
     expect(getJsonFromHash('')).toBeNull();
     expect(getJsonFromHash('#other-hash')).toBeNull();
     expect(getJsonFromHash('#data=invalid-base64---')).toBeNull();
+  });
+
+  it('parses and builds short backend share URLs', () => {
+    expect(getShareIdFromUrl('?s=abc_123-XY')).toBe('abc_123-XY');
+    expect(getShareIdFromUrl('?s=bad$id')).toBeNull();
+    expect(getShareIdFromUrl('')).toBeNull();
+    expect(createShortShareUrl('abc12345', 'http://localhost:3000/#data=old')).toBe(
+      'http://localhost:3000/?s=abc12345'
+    );
   });
 });

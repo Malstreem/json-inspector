@@ -2,6 +2,8 @@
  * Fetch JSON from URL dialog UI and request handler.
  */
 
+import { fetchViaProxy } from '../files/api-client';
+
 export interface FetchDialogElements {
   dialog: HTMLDialogElement;
   urlInput: HTMLInputElement;
@@ -95,18 +97,7 @@ export class FetchDialogView {
     this.elements.btnSubmit.disabled = true;
 
     try {
-      const response = await fetch(url.toString(), {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json, text/plain, */*',
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const text = await response.text();
+      const text = await this.fetchTextWithProxyFallback(url);
       // Verify it is JSON
       const parsed = JSON.parse(text);
       const formatted = JSON.stringify(parsed, null, 2);
@@ -127,6 +118,35 @@ export class FetchDialogView {
     } finally {
       this.isFetching = false;
       this.elements.btnSubmit.disabled = false;
+    }
+  }
+
+  private async fetchTextWithProxyFallback(url: URL): Promise<string> {
+    try {
+      const response = await fetch(url.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json, text/plain, */*',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      return await response.text();
+    } catch (err) {
+      if (!(err instanceof TypeError)) {
+        throw err;
+      }
+
+      // Browser blocked direct request (likely CORS) — fall back to backend proxy
+      this.setStatus(`CORS blocked — retrying ${url.hostname} via server proxy…`, false);
+      const proxied = await fetchViaProxy(url.toString());
+      if (!proxied.ok) {
+        throw new Error(`HTTP ${proxied.status}`);
+      }
+      return proxied.body;
     }
   }
 }

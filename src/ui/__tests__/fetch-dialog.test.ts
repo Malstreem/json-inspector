@@ -84,4 +84,35 @@ describe('FetchDialogView', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('falls back to /api/fetch proxy when direct fetch hits a TypeError (CORS)', async () => {
+    const elements = createTestElements();
+    elements.urlInput.value = 'https://blocked.example.com/data.json';
+    const onLoaded = vi.fn();
+    const onError = vi.fn();
+
+    const globalFetch = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 200, ok: true, body: '{"proxied":true}' }),
+      });
+    vi.stubGlobal('fetch', globalFetch);
+
+    new FetchDialogView(elements, { onLoaded, onError });
+    elements.btnSubmit.click();
+
+    await vi.waitFor(() => {
+      expect(onLoaded).toHaveBeenCalledWith(
+        JSON.stringify({ proxied: true }, null, 2),
+        'blocked.example.com'
+      );
+    });
+    expect(globalFetch).toHaveBeenCalledTimes(2);
+    expect(String(globalFetch.mock.calls[1][0])).toContain('/api/fetch?url=');
+
+    vi.unstubAllGlobals();
+  });
 });

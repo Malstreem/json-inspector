@@ -74,3 +74,22 @@ export function getJsonFromHash(hash: string = window.location.hash): string | n
     return null;
   }
 }
+
+/**
+ * Extract a backend snippet ID (`?s=<id>`) from the current URL search string.
+ */
+export function getShareIdFromUrl(search: string = window.location.search): string | null {
+  const params = new URLSearchParams(search);
+  const id = params.get('s')?.trim();
+  return id && /^[A-Za-z0-9_-]{6,32}$/.test(id) ? id : null;
+}
+
+/**
+ * Build a short shareable URL pointing to a stored backend snippet (`?s=<id>`).
+ */
+export function createShortShareUrl(id: string, href: string = window.location.href): string {
+  const url = new URL(href);
+  url.hash = '';
+  url.searchParams.set('s', id);
+  return url.toString();
+}

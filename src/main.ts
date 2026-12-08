@@ -19,7 +19,13 @@ import { BreadcrumbsView } from './ui/breadcrumbs';
 import { TypesDialogView } from './ui/types-dialog';
 import { FetchDialogView } from './ui/fetch-dialog';
 import { DiffDialogView } from './ui/diff-dialog';
-import { createShareUrl, getJsonFromHash } from './files/url-share';
+import {
+  createShareUrl,
+  createShortShareUrl,
+  getJsonFromHash,
+  getShareIdFromUrl,
+} from './files/url-share';
+import { loadSnippetFromServer, saveSnippetToServer } from './files/api-client';
 import { getSampleJSON } from './data/sample';
 
 /**
@@ -78,6 +84,7 @@ function init(): () => void {
     share: requireElement<HTMLButtonElement>('#btn-share'),
   };
   const hashJson = getJsonFromHash();
+  const shareId = hashJson ? null : getShareIdFromUrl();
   const initialJson = hashJson ?? getSampleJSON();
 
   const typesDialog = new TypesDialogView(
@@ -214,14 +221,35 @@ function init(): () => void {
     return controller.setDocument(source);
   }
 
-  void updateDocument(initialJson).then(() => {
-    if (!isDestroyed && editor.getValue() === initialJson) {
-      controller.fitToView();
-      if (hashJson) {
-        setCopyStatus('Loaded JSON from shared link', false);
+  if (shareId) {
+    setCopyStatus('Loading shared snippet…', false);
+    void loadSnippetFromServer(shareId)
+      .then((loaded) => {
+        if (isDestroyed) return;
+        editor.setValue(loaded);
+        return updateDocument(loaded).then(() => {
+          if (!isDestroyed) {
+            controller.fitToView();
+            setCopyStatus('Loaded JSON from shared link', false);
+          }
+        });
+      })
+      .catch((err: unknown) => {
+        if (!isDestroyed) {
+          const message = err instanceof Error ? err.message : 'Failed to load shared snippet';
+          setError(message);
+        }
+      });
+  } else {
+    void updateDocument(initialJson).then(() => {
+      if (!isDestroyed && editor.getValue() === initialJson) {
+        controller.fitToView();
+        if (hashJson) {
+          setCopyStatus('Loaded JSON from shared link', false);
+        }
       }
-    }
-  });
+    });
+  }
 
   const destroyDropAndPaste = initFileDropAndPaste(dropOverlay, {
     onJsonLoaded: (content, sourceName) => {
@@ -309,20 +337,40 @@ function init(): () => void {
   buttons.fetch.addEventListener('click', () => fetchDialog.show(), { signal });
   buttons.share.addEventListener('click', () => {
     const content = editor.getValue();
-    const result = createShareUrl(content);
-    if (result.isTooLarge) {
-      setError('Document is too large to share via URL link (>64 KB).');
-      return;
-    }
-    navigator.clipboard
-      .writeText(result.url)
-      .then(() => {
-        history.replaceState(null, '', result.url);
-        setCopyStatus('Share link copied to clipboard!', false);
-      })
-      .catch(() => {
+    void (async () => {
+      let shareUrl = '';
+      let viaServer = false;
+
+      try {
+        JSON.parse(content);
+        const saved = await saveSnippetToServer(content);
+        shareUrl = createShortShareUrl(saved.id);
+        viaServer = true;
+      } catch (err) {
+        if (err instanceof SyntaxError) {
+          setError('Fix JSON syntax errors before sharing.');
+          return;
+        }
+        // Fallback to client-side URL hash when backend is unavailable
+        const result = createShareUrl(content);
+        if (result.isTooLarge) {
+          setError('Backend unreachable and document is too large for URL hash (>64 KB).');
+          return;
+        }
+        shareUrl = result.url;
+      }
+
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        history.replaceState(null, '', shareUrl);
+        setCopyStatus(
+          viaServer ? 'Short share link copied to clipboard!' : 'Share link copied to clipboard!',
+          false
+        );
+      } catch {
         setError('Failed to copy share link');
-      });
+      }
+    })();
   }, { signal });
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
