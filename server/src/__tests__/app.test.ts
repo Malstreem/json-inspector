@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { createApp, type SnippetRepository, type StoredSnippet } from '../app.js';
+import 'reflect-metadata';
+import { Test } from '@nestjs/testing';
+import { afterEach, describe, expect, it } from 'vitest';
+import { AppModule } from '../app.module.js';
+import { configureApp } from '../app-setup.js';
+import { DatabaseService } from '../db/database.service.js';
 import { isPrivateIp, safeFetchJsonText, validatePublicUrl } from '../lib/safe-fetch.js';
+import { ShareRepository, type StoredSnippet } from '../share/share.repository.js';
 
-function createMemoryRepo(): SnippetRepository {
+function createMemoryRepo(): ShareRepository {
   const store = new Map<string, StoredSnippet>();
   return {
     async insert(snippet) {
@@ -12,6 +17,28 @@ function createMemoryRepo(): SnippetRepository {
       return store.get(id) ?? null;
     },
   };
+}
+
+async function createTestServer(opts?: {
+  dbHealthy?: boolean;
+  repo?: ShareRepository;
+}) {
+  const moduleRef = await Test.createTestingModule({
+    imports: [AppModule],
+  })
+    .overrideProvider(DatabaseService)
+    .useValue({
+      checkHealth: async () => opts?.dbHealthy ?? true,
+    })
+    .overrideProvider(ShareRepository)
+    .useValue(opts?.repo ?? createMemoryRepo())
+    .compile();
+
+  const app = moduleRef.createNestApplication({ logger: false });
+  configureApp(app);
+  await app.listen(0, '127.0.0.1');
+  const baseUrl = await app.getUrl();
+  return { app, baseUrl };
 }
 
 describe('isPrivateIp & validatePublicUrl (SSRF protection)', () => {
@@ -53,10 +80,20 @@ describe('isPrivateIp & validatePublicUrl (SSRF protection)', () => {
   });
 });
 
-describe('Hono API routes', () => {
+describe('NestJS API routes', () => {
+  const apps: Array<{ close: () => Promise<void> }> = [];
+
+  afterEach(async () => {
+    while (apps.length > 0) {
+      const app = apps.pop()!;
+      await app.close();
+    }
+  });
+
   it('reports real database status on /api/health', async () => {
-    const healthyApp = createApp({ repo: createMemoryRepo(), checkHealth: async () => true });
-    const okRes = await healthyApp.request('/api/health');
+    const healthy = await createTestServer({ dbHealthy: true });
+    apps.push(healthy.app);
+    const okRes = await fetch(`${healthy.baseUrl}/api/health`);
     expect(okRes.status).toBe(200);
     expect(await okRes.json()).toEqual({
       ok: true,
@@ -64,38 +101,47 @@ describe('Hono API routes', () => {
       database: 'connected',
     });
 
-    const downApp = createApp({ repo: createMemoryRepo(), checkHealth: async () => false });
-    const downRes = await downApp.request('/api/health');
+    const down = await createTestServer({ dbHealthy: false });
+    apps.push(down.app);
+    const downRes = await fetch(`${down.baseUrl}/api/health`);
     expect(downRes.status).toBe(503);
   });
 
   it('creates, fetches, and validates shared snippets', async () => {
-    const app = createApp({ repo: createMemoryRepo(), checkHealth: async () => true });
+    const { app, baseUrl } = await createTestServer();
+    apps.push(app);
 
-    const createRes = await app.request('/api/share', {
+    const createRes = await fetch(`${baseUrl}/api/share`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: 'Demo', data: { hello: 'postgres' } }),
+      body: JSON.stringify({ title: 'Demo', data: { hello: 'nestjs' } }),
     });
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as { id: string; sizeBytes: number };
     expect(created.id).toMatch(/^[A-Za-z0-9_-]+$/);
 
-    const getRes = await app.request(`/api/share/${created.id}`);
+    const getRes = await fetch(`${baseUrl}/api/share/${created.id}`);
     expect(getRes.status).toBe(200);
     const fetched = (await getRes.json()) as { title: string; data: unknown };
     expect(fetched.title).toBe('Demo');
-    expect(fetched.data).toEqual({ hello: 'postgres' });
+    expect(fetched.data).toEqual({ hello: 'nestjs' });
 
-    const badIdRes = await app.request('/api/share/bad$id!');
+    const invalidBodyRes = await fetch(`${baseUrl}/api/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Missing data' }),
+    });
+    expect(invalidBodyRes.status).toBe(400);
+
+    const badIdRes = await fetch(`${baseUrl}/api/share/bad$id!`);
     expect(badIdRes.status).toBe(400);
 
-    const missingRes = await app.request('/api/share/missing_id_123');
+    const missingRes = await fetch(`${baseUrl}/api/share/missing_id_123`);
     expect(missingRes.status).toBe(404);
   });
 
   it('hides internal DB errors behind a generic 500 response', async () => {
-    const brokenRepo: SnippetRepository = {
+    const brokenRepo: ShareRepository = {
       async insert() {
         throw new Error('password authentication failed for user inspector');
       },
@@ -103,13 +149,16 @@ describe('Hono API routes', () => {
         return null;
       },
     };
-    const app = createApp({ repo: brokenRepo, checkHealth: async () => true });
-    const res = await app.request('/api/share', {
+    const { app, baseUrl } = await createTestServer({ repo: brokenRepo });
+    apps.push(app);
+
+    const res = await fetch(`${baseUrl}/api/share`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: { a: 1 } }),
     });
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: 'Internal server error' });
+    const body = (await res.json()) as { message: string };
+    expect(body.message).toBe('Internal server error');
   });
 });
