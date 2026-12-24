@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  PayloadTooLargeException,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { LIMITS, PATTERNS } from '../constants.js';
@@ -16,8 +17,18 @@ export class ShareService {
   constructor(@Inject(ShareRepository) private readonly repo: ShareRepository) {}
 
   async create(dto: CreateShareDto): Promise<{ id: string; sizeBytes: number }> {
-    const serialized = JSON.stringify(dto.data);
-    const sizeBytes = Buffer.byteLength(serialized, 'utf8');
+    const sizeBytes = Buffer.byteLength(dto.content, 'utf8');
+    if (sizeBytes > LIMITS.MAX_SHARE_BYTES) {
+      throw new PayloadTooLargeException({
+        error: `Document exceeds ${LIMITS.MAX_SHARE_BYTES} byte limit`,
+      });
+    }
+
+    try {
+      JSON.parse(dto.content);
+    } catch {
+      throw new BadRequestException({ error: 'Content is not valid JSON' });
+    }
 
     for (let attempt = 0; attempt < LIMITS.ID_GENERATION_RETRIES; attempt++) {
       const id = randomBytes(LIMITS.SHARE_ID_BYTES).toString('base64url');
@@ -25,7 +36,7 @@ export class ShareService {
         await this.repo.insert({
           id,
           title: dto.title ?? null,
-          data: dto.data,
+          content: dto.content,
           sizeBytes,
         });
         return { id, sizeBytes };
@@ -53,7 +64,7 @@ export class ShareService {
     return {
       id: row.id,
       title: row.title,
-      data: row.data,
+      content: row.content,
       sizeBytes: row.sizeBytes,
       createdAt: row.createdAt,
     };

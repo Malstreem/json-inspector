@@ -6,7 +6,7 @@ import { sharedSnippets } from '../db/schema.js';
 export interface StoredSnippet {
   id: string;
   title: string | null;
-  data: unknown;
+  content: string;
   sizeBytes: number;
   createdAt: Date;
 }
