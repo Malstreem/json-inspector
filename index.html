@@ -118,7 +118,15 @@
             </button>
           </div>
           <div id="graph-viewport" class="graph-viewport">
-            <canvas id="graph-canvas" class="graph-canvas" tabindex="0"></canvas>
+            <canvas
+              id="graph-canvas"
+              class="graph-canvas"
+              tabindex="0"
+              role="application"
+              aria-label="JSON graph. Use the arrow keys to move between rows and Enter to expand or collapse."
+              aria-keyshortcuts="Control+C Control+Alt+C Meta+C Meta+Alt+C Shift+F10"
+            ></canvas>
+            <div id="graph-announcer" class="visually-hidden" aria-live="polite"></div>
           </div>
         </section>
       </main>
@@ -177,7 +185,9 @@
           <section class="shortcuts-group">
             <h3>Graph & Clipboard</h3>
             <div class="shortcut-row"><kbd>Click</kbd> <span>Select node / Toggle expand</span></div>
-            <div class="shortcut-row"><kbd>Right Click</kbd> <span>Open copy context menu</span></div>
+            <div class="shortcut-row"><kbd>Arrow keys</kbd> <span>Move between graph rows</span></div>
+            <div class="shortcut-row"><kbd>Enter</kbd> / <kbd>Space</kbd> <span>Expand or collapse row</span></div>
+            <div class="shortcut-row"><kbd>Right Click</kbd> / <kbd>Shift</kbd> + <kbd>F10</kbd> <span>Open copy context menu</span></div>
             <div class="shortcut-row"><kbd data-platform-mod>Ctrl</kbd> + <kbd>C</kbd> <span>Copy selected node as JSON</span></div>
             <div class="shortcut-row"><kbd data-platform-mod>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>C</kbd> <span>Copy selected node JSON path</span></div>
             <div class="shortcut-row"><kbd data-platform-mod>Ctrl</kbd> + <kbd>V</kbd> <span>Paste JSON anywhere to load</span></div>

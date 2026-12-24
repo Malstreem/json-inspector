@@ -1,8 +1,11 @@
 /**
- * SVG renderer for the JSON graph.
- * Builds an SVG string from the laid-out node tree.
+ * Renderers for the laid-out JSON graph: Canvas 2D for the interactive view and
+ * an SVG string for file export.
  */
 import {
+  PAD_X,
+  PAD_Y,
+  ROW_H,
   flattenRows,
   isExpandable,
   type FlatRow,
@@ -13,9 +16,6 @@ import { formatJsonPath } from './copy';
 import type { BoundingBox } from './layout';
 import { SpatialIndex } from './spatial-index';
 
-const ROW_H = 26;
-const PAD_X = 14;
-const PAD_Y = 10;
 const BORDER_R = 10; // border radius
 const STROKE_W = 1.5;  // border width
 
@@ -45,6 +45,7 @@ const STROKE_COLOR = 'rgba(255, 255, 255, 0.12)';
 const PILL_BG = '#28253d';
 const EDGE_COLOR = 'rgba(148, 163, 184, 0.4)';
 const HIGHLIGHT_COLOR = '#ffd700'; // search highlight
+const SELECTION_COLOR = '#a78bfa'; // selected node and keyboard focus
 
 // Syntax highlighting colors for graph row values
 const KEY_COLOR = '#f8fafc';    // Crisp bright white/slate for keys
@@ -345,6 +346,34 @@ export interface CanvasTransform {
   zoom: number;
 }
 
+/** Pointer and keyboard state drawn on top of the graph. */
+export interface CanvasInteractionState {
+  hoveredRow: Row | null;
+  focusedRow: Row | null;
+  selectedNode: GraphNode | null;
+}
+
+const NO_INTERACTION: CanvasInteractionState = {
+  hoveredRow: null,
+  focusedRow: null,
+  selectedNode: null,
+};
+
+function strokeFocusRing(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number
+): void {
+  ctx.strokeStyle = SELECTION_COLOR;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, radius);
+  ctx.stroke();
+}
+
 /**
  * Draw the visible graph onto a 2D Canvas context.
  */
@@ -358,8 +387,7 @@ export function drawGraphToCanvas(
   viewport: BoundingBox,
   graphIndex: GraphRenderIndex,
   isFilterMode: boolean = false,
-  hoveredRowIndex: number = -1,
-  selectedNodeIndex: number = -1
+  { hoveredRow, focusedRow, selectedNode }: CanvasInteractionState = NO_INTERACTION
 ): void {
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -406,7 +434,7 @@ export function drawGraphToCanvas(
   ctx.textBaseline = 'middle';
 
   for (const node of nodes) {
-    const nodeIndex = graphIndex.nodeIndices.get(node)!;
+    const isSelected = node === selectedNode;
     const hasMatch = node.rows.some((r) => {
       const idx = rowIndices.get(r);
       return idx !== undefined && highlightIndices.has(idx);
@@ -417,10 +445,9 @@ export function drawGraphToCanvas(
     if (node.isPill) {
       const rowIndex = rowIndices.get(node.rows[0]);
       const isHighlighted = rowIndex !== undefined && highlightIndices.has(rowIndex);
-      const isSelected = nodeIndex === selectedNodeIndex;
 
       ctx.fillStyle = isHighlighted ? HIGHLIGHT_COLOR : PILL_BG;
-      ctx.strokeStyle = isSelected ? '#a78bfa' : STROKE_COLOR;
+      ctx.strokeStyle = isSelected ? SELECTION_COLOR : STROKE_COLOR;
       ctx.lineWidth = isSelected ? 2 : STROKE_W;
       ctx.beginPath();
       ctx.roundRect(node.x, node.y, node.width, node.height, 14);
@@ -431,13 +458,15 @@ export function drawGraphToCanvas(
       ctx.fillStyle = isHighlighted ? '#000000' : getValueColor(node.rows[0].sourceValue, false);
       ctx.textAlign = 'center';
       ctx.fillText(node.rows[0].value, node.x + node.width / 2, node.y + node.height / 2);
+      if (node.rows[0] === focusedRow) {
+        strokeFocusRing(ctx, node.x - 3, node.y - 3, node.width + 6, node.height + 6, 16);
+      }
       continue;
     }
 
     // Card node
     const fill = DEPTH_COLORS[node.depth % DEPTH_COLORS.length];
     const accent = DEPTH_ACCENTS[node.depth % DEPTH_ACCENTS.length];
-    const isSelected = nodeIndex === selectedNodeIndex;
 
     ctx.save();
     if (isSelected) {
@@ -449,7 +478,7 @@ export function drawGraphToCanvas(
       ctx.shadowOffsetY = 4;
     }
     ctx.fillStyle = fill;
-    ctx.strokeStyle = isSelected ? '#a78bfa' : STROKE_COLOR;
+    ctx.strokeStyle = isSelected ? SELECTION_COLOR : STROKE_COLOR;
     ctx.lineWidth = isSelected ? 2 : STROKE_W;
     ctx.beginPath();
     ctx.roundRect(node.x, node.y, node.width, node.height, BORDER_R);
@@ -470,7 +499,7 @@ export function drawGraphToCanvas(
       const ry = node.y + PAD_Y + i * ROW_H;
       const rowIndex = rowIndices.get(row) ?? -1;
       const isHighlighted = rowIndex !== -1 && highlightIndices.has(rowIndex);
-      const isHovered = rowIndex !== -1 && rowIndex === hoveredRowIndex;
+      const isHovered = row === hoveredRow;
       const isExp = isExpandable(row);
 
       if (isHighlighted) {
@@ -486,6 +515,10 @@ export function drawGraphToCanvas(
         ctx.beginPath();
         ctx.roundRect(node.x + 4, ry, node.width - 8, ROW_H, 5);
         ctx.fill();
+      }
+
+      if (row === focusedRow) {
+        strokeFocusRing(ctx, node.x + 4, ry, node.width - 8, ROW_H, 5);
       }
 
       const textY = ry + ROW_H / 2;

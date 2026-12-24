@@ -36,10 +36,10 @@ export interface GraphProjection {
   nodeCount: number;
 }
 
-/** Constants for sizing */
-const ROW_H = 26;
-const PAD_X = 14;
-const PAD_Y = 10;
+/** Card geometry shared by projection, rendering, and hit-testing. */
+export const ROW_H = 26;
+export const PAD_X = 14;
+export const PAD_Y = 10;
 const CHAR_W = 7.9; // monospace char width estimate
 const MIN_NODE_W = 120;
 const MAX_TEXT_LEN = 60;

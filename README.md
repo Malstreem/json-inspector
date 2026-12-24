@@ -48,14 +48,15 @@ Open the local URL printed by Vite (by default, `http://localhost:3000`).
   construction and layout responsive. This applies to root arrays and arrays
   nested inside objects. Use **Expand all nodes** to open the complete graph,
   including large arrays.
-- Only nodes in the graph viewport and a small overscan region are inserted into
-  the SVG; panning, zooming, and resizing update the rendered set.
+- Only nodes in the graph viewport and a small overscan region are drawn to the
+  canvas; panning, zooming, and resizing update the rendered set.
 - The expanded graph is spatially indexed in **WebAssembly**, so viewport redraws
   query visible nodes and edges in microseconds without JavaScript GC pauses.
-- Expand and collapse graph branches with Enter or Space; nesting beyond 100
+- Move between graph rows with the arrow keys, Home, and End; expand and collapse
+  branches with Enter or Space. Nesting beyond 100
   graph levels is reported as an error.
 - Search visible graph rows, pan and zoom, and fit the graph to the viewport.
-- Right-click a graph item to open a native popover menu to copy its JSON value, path, or key.
+- Right-click a graph item, or press `Shift+F10` on the focused row, to open a native popover menu to copy its JSON value, path, or key.
 - Select a graph block, then press `Ctrl+C` (`⌘+C` on macOS) to copy its JSON or
   `Ctrl+Alt+C` (`⌘+Option+C` on macOS) to copy its path.
 - Open `.json` and `.geojson` files.
@@ -74,7 +75,7 @@ to represent data that failed to parse.
 - `src/workers/` runs JSON parsing, graph projection, and formatting off the
   main thread; stale results are discarded when newer editor input arrives.
 - `src/graph/projection.ts` adapts JSON values into graph-specific interactive
-  state; layout, search, SVG rendering, and interactions stay in `src/graph/`.
+  state; layout, search, canvas rendering, SVG export, and interactions stay in `src/graph/`.
 - `src/editor/` adapts CodeMirror to the application.
 - `src/files/` contains SVG export operations.
 - `src/ui/` contains reusable interface utilities such as the status bar and pane resizer.

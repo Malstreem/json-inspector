@@ -9,6 +9,14 @@ import {
   type GraphRenderIndex,
 } from './render';
 
+export interface GraphViewOptions {
+  onRowToggle: () => void;
+  onCopyStatus: (message: string, isError: boolean) => void;
+  onSelectPath?: (path: JsonPath) => void;
+  /** Receives a description of the keyboard-focused row for a live region. */
+  onAnnounce?: (message: string) => void;
+}
+
 export class GraphView {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D | null;
@@ -16,25 +24,23 @@ export class GraphView {
   private readonly copyControls: GraphCopyControls;
   private root: GraphNode | null = null;
   private highlightIndices = new Set<number>();
-  private flatRows: FlatRow[] = [];
   private graphIndex: GraphRenderIndex | null = null;
   private isFilterMode = false;
 
-  constructor(
-    canvas: HTMLCanvasElement,
-    onRowToggle: () => void,
-    onCopyStatus: (message: string, isError: boolean) => void,
-    onSelectPath?: (path: JsonPath) => void
-  ) {
+  constructor(canvas: HTMLCanvasElement, options: GraphViewOptions) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.interactions = new GraphInteractions(
-      canvas,
-      onRowToggle,
-      () => this.renderViewport(),
-      onSelectPath
-    );
-    this.copyControls = new GraphCopyControls(canvas as unknown as SVGSVGElement, onCopyStatus);
+    this.interactions = new GraphInteractions(canvas, {
+      onToggleRow: options.onRowToggle,
+      onViewportChange: () => this.renderViewport(),
+      onSelectPath: options.onSelectPath,
+      onAnnounce: options.onAnnounce,
+      onSelectNode: () => options.onCopyStatus(
+        'Node selected. Ctrl/Cmd+C copies JSON; Ctrl/Cmd+Alt+C copies its path.',
+        false
+      ),
+    });
+    this.copyControls = new GraphCopyControls(canvas, this.interactions, options.onCopyStatus);
   }
 
   render(
@@ -45,14 +51,15 @@ export class GraphView {
   ): void {
     this.root = root;
     this.highlightIndices = highlightIndices;
-    this.flatRows = flatRows;
     this.isFilterMode = isFilterMode;
     layoutNode(root, 0, 0, 0);
     this.graphIndex = createGraphRenderIndex(root);
-    this.renderViewport(true);
+    this.interactions.setGraph(flatRows, this.graphIndex.nodes);
+    this.copyControls.onGraphChange(flatRows);
+    this.renderViewport();
   }
 
-  private renderViewport(updateGraphControls = false): void {
+  private renderViewport(): void {
     if (!this.root || !this.graphIndex || !this.ctx) return;
     const rect = this.canvas.getBoundingClientRect();
     const width = Math.max(1, Math.floor(rect.width));
@@ -75,31 +82,20 @@ export class GraphView {
       this.interactions.getVisibleBounds(),
       this.graphIndex,
       this.isFilterMode,
-      this.interactions.getHoveredRowIndex(),
-      this.interactions.getSelectedNodeIndex()
+      this.interactions.getInteractionState()
     );
-
-    if (updateGraphControls) {
-      this.interactions.setFlatRows(this.flatRows);
-      this.interactions.setNodes(this.graphIndex.nodes);
-      this.copyControls.setFlatRows(this.flatRows);
-      this.copyControls.setNodes(this.graphIndex.nodes);
-    }
   }
 
   clear(): void {
     this.root = null;
     this.highlightIndices = new Set();
-    this.flatRows = [];
     this.graphIndex = null;
     if (this.ctx) {
       this.ctx.setTransform(1, 0, 0, 1, 0, 0);
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     }
-    this.interactions.setFlatRows([]);
-    this.interactions.setNodes([]);
-    this.copyControls.setFlatRows([]);
-    this.copyControls.setNodes([]);
+    this.interactions.setGraph([], []);
+    this.copyControls.onGraphChange([]);
   }
 
   fitToView(root: GraphNode): void {
