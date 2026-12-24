@@ -161,16 +161,22 @@ function init(): () => void {
     onCopyStatus: setCopyStatus,
   });
 
+  const graphAnnouncer = requireElement<HTMLElement>('#graph-announcer');
   let controller: InspectorController;
   const graphView = new GraphView(
     requireElement<HTMLCanvasElement>('#graph-canvas'),
-    () => controller.refresh(),
-    setCopyStatus,
-    (path) => {
-      if (!isDestroyed) {
-        editor.selectPath(path);
-        breadcrumbs.setPath(path);
-      }
+    {
+      onRowToggle: () => controller.refresh(),
+      onCopyStatus: setCopyStatus,
+      onSelectPath: (path) => {
+        if (!isDestroyed) {
+          editor.selectPath(path);
+          breadcrumbs.setPath(path);
+        }
+      },
+      onAnnounce: (message) => {
+        graphAnnouncer.textContent = message;
+      },
     }
   );
   controller = new InspectorController(graphView, {

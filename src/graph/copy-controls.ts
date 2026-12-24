@@ -6,39 +6,39 @@ import type { FlatRow, GraphNode } from './projection';
 
 type CopyAction = 'value' | 'path' | 'key';
 
+/** What the copy controls need to know about the graph under the pointer or cursor. */
+export interface GraphCopyTarget {
+  getSelectedNode(): GraphNode | null;
+  getActiveRow(): FlatRow | null;
+  getRowAt(clientX: number, clientY: number): FlatRow | null;
+  getRowAnchor(flatRow: FlatRow): { x: number; y: number };
+}
+
 export class GraphCopyControls {
-  private readonly svg: SVGSVGElement;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly target: GraphCopyTarget;
   private readonly onStatus: (message: string, isError: boolean) => void;
   private readonly eventController = new AbortController();
   private readonly menu: HTMLDivElement;
-  private flatRows: FlatRow[] = [];
-  private nodes: GraphNode[] = [];
-  private selectedNode: GraphNode | null = null;
-  private selectedRowIndex: number | null = null;
-  private restoreRowFocusOnClose = false;
+  private menuRow: FlatRow | null = null;
 
   constructor(
-    svg: SVGSVGElement,
+    canvas: HTMLCanvasElement,
+    target: GraphCopyTarget,
     onStatus: (message: string, isError: boolean) => void
   ) {
-    this.svg = svg;
+    this.canvas = canvas;
+    this.target = target;
     this.onStatus = onStatus;
     this.menu = this.createMenu();
     document.body.append(this.menu);
     this.bindEvents();
   }
 
-  setFlatRows(flatRows: FlatRow[]): void {
-    this.flatRows = flatRows;
-    this.closeMenu(false);
-  }
-
-  setNodes(nodes: GraphNode[]): void {
-    this.nodes = nodes;
-    if (this.selectedNode && !nodes.includes(this.selectedNode)) {
-      this.selectedNode = null;
-    }
-    this.applySelectedNode();
+  /** Close the menu if the row it belongs to is no longer visible. */
+  onGraphChange(flatRows: FlatRow[]): void {
+    const menuRow = this.menuRow?.row;
+    if (menuRow && !flatRows.some(({ row }) => row === menuRow)) this.closeMenu(false);
   }
 
   destroy(): void {
@@ -48,10 +48,8 @@ export class GraphCopyControls {
 
   private bindEvents(): void {
     const { signal } = this.eventController;
-    this.svg.addEventListener('contextmenu', this.onContextMenu, { signal });
-    this.svg.addEventListener('click', this.onSvgClick, { capture: true, signal });
-    this.svg.addEventListener('focusin', this.onSvgFocusIn, { signal });
-    this.svg.addEventListener('keydown', this.onSvgKeyDown, { signal });
+    this.canvas.addEventListener('contextmenu', this.onContextMenu, { signal });
+    this.canvas.addEventListener('keydown', this.onCanvasKeyDown, { signal });
     this.menu.addEventListener('toggle', (event) => {
       if ((event as ToggleEvent).newState === 'closed') {
         this.closeMenu(true);
@@ -91,30 +89,15 @@ export class GraphCopyControls {
 
   private onContextMenu = (event: MouseEvent): void => {
     event.preventDefault();
-    if (!(event.target instanceof Element)) return;
-
-    const rowElement = event.target.closest<SVGGElement>('[data-row-index]');
-    if (!rowElement) {
-      this.closeMenu(false);
-      return;
-    }
-
-    this.showMenu(rowElement, event.clientX, event.clientY, event.detail === 0);
+    const flatRow = this.target.getRowAt(event.clientX, event.clientY);
+    if (flatRow) this.showMenu(flatRow, event.clientX, event.clientY);
+    else this.closeMenu(false);
   };
 
-  private showMenu(
-    rowElement: SVGGElement,
-    x: number,
-    y: number,
-    restoreFocus: boolean
-  ): void {
-    const rowIndex = Number(rowElement.dataset.rowIndex);
-    if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= this.flatRows.length) return;
-
-    this.selectedRowIndex = rowIndex;
-    this.restoreRowFocusOnClose = restoreFocus;
+  private showMenu(flatRow: FlatRow, x: number, y: number): void {
+    this.menuRow = flatRow;
     const keyItem = this.menu.querySelector<HTMLButtonElement>('[data-copy-action="key"]');
-    if (keyItem) keyItem.disabled = this.flatRows[rowIndex].row.key === null;
+    if (keyItem) keyItem.disabled = flatRow.row.key === null;
 
     const menuWidth = 180;
     const menuHeight = 140;
@@ -125,34 +108,16 @@ export class GraphCopyControls {
       this.menu.showPopover();
     }
     this.menu.querySelector<HTMLButtonElement>('[data-copy-action="value"]')?.focus();
-  };
+  }
 
-  private onSvgKeyDown = (event: KeyboardEvent): void => {
-    if (!(event.target instanceof Element)) return;
+  private onCanvasKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
-    const rowElement = event.target.closest<SVGGElement>('[data-row-index]');
-    if (!rowElement) return;
+    const flatRow = this.target.getActiveRow();
+    if (!flatRow) return;
 
     event.preventDefault();
-    const rect = rowElement.getBoundingClientRect();
-    this.showMenu(rowElement, rect.left, rect.bottom, true);
-  };
-
-  private onSvgClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element)) return;
-    const nodeElement = event.target.closest<SVGGElement>('[data-node-index]');
-    if (!nodeElement) {
-      this.selectedNode = null;
-      this.applySelectedNode();
-      return;
-    }
-    this.selectNode(nodeElement, true);
-  };
-
-  private onSvgFocusIn = (event: FocusEvent): void => {
-    if (!(event.target instanceof Element)) return;
-    const nodeElement = event.target.closest<SVGGElement>('[data-node-index]');
-    if (nodeElement) this.selectNode(nodeElement);
+    const { x, y } = this.target.getRowAnchor(flatRow);
+    this.showMenu(flatRow, x, y);
   };
 
   private isEditableTarget(target: EventTarget | null): boolean {
@@ -165,32 +130,13 @@ export class GraphCopyControls {
       Boolean(target.closest('.cm-editor'));
   }
 
-  private selectNode(element: SVGGElement, focus = false): void {
-    const index = Number(element.dataset.nodeIndex);
-    if (!Number.isInteger(index) || index < 0 || index >= this.nodes.length) return;
-
-    const node = this.nodes[index];
-    if (this.selectedNode !== node) {
-      this.selectedNode = node;
-      this.onStatus('Node selected. Ctrl/Cmd+C copies JSON; Ctrl/Cmd+Alt+C copies its path.', false);
-    }
-    this.applySelectedNode();
-    if (focus) element.focus();
-  }
-
-  private applySelectedNode(): void {
-    const selectedIndex = this.selectedNode ? this.nodes.indexOf(this.selectedNode) : -1;
-    this.svg.querySelectorAll<SVGGElement>('[data-node-index]').forEach((element) => {
-      element.classList.toggle('is-selected', Number(element.dataset.nodeIndex) === selectedIndex);
-    });
-  }
-
   private copySelectedNode(action: 'value' | 'path'): void {
-    if (!this.selectedNode) return;
+    const node = this.target.getSelectedNode();
+    if (!node) return;
     try {
       const text = action === 'value'
-        ? serializeJsonValue(this.selectedNode.sourceValue)
-        : formatJsonPath(this.selectedNode.path);
+        ? serializeJsonValue(node.sourceValue)
+        : formatJsonPath(node.path);
       this.writeClipboard(text, action);
     } catch (error) {
       this.onStatus(
@@ -201,12 +147,11 @@ export class GraphCopyControls {
   }
 
   private onMenuClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element) || this.selectedRowIndex === null) return;
+    if (!(event.target instanceof Element) || !this.menuRow) return;
     const button = event.target.closest<HTMLButtonElement>('[data-copy-action]');
     if (!button || button.disabled) return;
 
-    const flatRow = this.flatRows[this.selectedRowIndex];
-    if (!flatRow) return;
+    const flatRow = this.menuRow;
 
     try {
       const action = button.dataset.copyAction;
@@ -280,8 +225,9 @@ export class GraphCopyControls {
     if ((!event.ctrlKey && !event.metaKey) ||
       event.key.toLowerCase() !== 'c' ||
       this.isEditableTarget(event.target) ||
-      Boolean(window.getSelection()?.toString()) ||
-      !this.selectedNode) {
+      // Text selected elsewhere wins, unless the graph itself has focus.
+      (event.target !== this.canvas && Boolean(window.getSelection()?.toString())) ||
+      !this.target.getSelectedNode()) {
       return;
     }
 
@@ -296,13 +242,12 @@ export class GraphCopyControls {
     if (!this.menu.classList.contains('is-open')) return;
     this.menu.classList.remove('is-open');
 
-    if (restoreFocus && this.restoreRowFocusOnClose && this.selectedRowIndex !== null) {
-      this.svg.querySelector<SVGGElement>(
-        `[data-row-index="${this.selectedRowIndex}"][role="button"]`
-      )?.focus();
+    // Take focus back only from the menu, never from wherever the user went next.
+    const focused = document.activeElement;
+    if (restoreFocus && (focused === document.body || this.menu.contains(focused))) {
+      this.canvas.focus();
     }
 
-    this.selectedRowIndex = null;
-    this.restoreRowFocusOnClose = false;
+    this.menuRow = null;
   }
 }

@@ -1,14 +1,20 @@
 /**
- * Graph interaction handling: pan, zoom, hit-testing, click.
+ * Graph interaction handling: pan, zoom, hit-testing, selection, and keyboard
+ * navigation. Owns the only record of what is selected; nodes and rows are held
+ * by reference, so selection survives branches opening and closing around it.
  */
 import {
+  PAD_Y,
+  ROW_H,
   type GraphNode,
+  isExpandable,
   toggleRow,
   type FlatRow,
   type Row,
 } from './projection';
 import type { JsonPath } from '../json/types';
 import type { BoundingBox } from './layout';
+import type { CanvasInteractionState } from './render';
 
 export interface ViewportState {
   panX: number;
@@ -19,6 +25,23 @@ export interface ViewportState {
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.15;
+const PAN_THRESHOLD = 2;
+const REVEAL_MARGIN = 24;
+
+export interface GraphInteractionCallbacks {
+  onToggleRow: () => void;
+  onViewportChange: () => void;
+  onSelectPath?: (path: JsonPath) => void;
+  /** Fires when a different node becomes selected. */
+  onSelectNode?: (node: GraphNode) => void;
+  /** Describes the keyboard-focused row for assistive technology. */
+  onAnnounce?: (message: string) => void;
+}
+
+interface GraphHit {
+  node: GraphNode;
+  flatRow: FlatRow | null;
+}
 
 export class GraphInteractions {
   private readonly canvas: HTMLCanvasElement;
@@ -26,53 +49,70 @@ export class GraphInteractions {
   private isPanning = false;
   private didPan = false;
   private panStart = { x: 0, y: 0 };
-  private readonly onToggleRow: (row: Row) => void;
-  private readonly onViewportChange: () => void;
-  private readonly onSelectPath?: (path: JsonPath) => void;
+  private panOrigin = { x: 0, y: 0 };
+  private readonly callbacks: GraphInteractionCallbacks;
   private flatRows: FlatRow[] = [];
   private nodes: GraphNode[] = [];
   private rowIndices = new Map<Row, number>();
-  private hoveredRowIndex = -1;
-  private selectedNodeIndex = -1;
+  private hoveredRow: Row | null = null;
+  private selectedNode: GraphNode | null = null;
+  private activeRow: Row | null = null;
+  private isKeyboardActive = false;
   private readonly eventController = new AbortController();
   private readonly resizeObserver: ResizeObserver;
   private viewportFrame: number | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
-    onToggleRow: (row: Row) => void,
-    onViewportChange: () => void,
-    onSelectPath?: (path: JsonPath) => void
+    callbacks: GraphInteractionCallbacks
   ) {
     this.canvas = canvas;
-    this.onToggleRow = onToggleRow;
-    this.onViewportChange = onViewportChange;
-    this.onSelectPath = onSelectPath;
+    this.callbacks = callbacks;
     this.resizeObserver = new ResizeObserver(() => this.scheduleViewportChange());
     this.resizeObserver.observe(canvas);
     this.bindEvents();
     this.applyTransform();
   }
 
-  setFlatRows(rows: FlatRow[]): void {
-    this.flatRows = rows;
-    this.rowIndices = new Map(rows.map((fr, idx) => [fr.row, idx]));
-  }
-
-  setNodes(nodes: GraphNode[]): void {
+  /** Replace the visible graph, dropping references to anything no longer shown. */
+  setGraph(flatRows: FlatRow[], nodes: GraphNode[]): void {
+    this.flatRows = flatRows;
     this.nodes = nodes;
+    this.rowIndices = new Map(flatRows.map((flatRow, index) => [flatRow.row, index]));
+    if (this.selectedNode && !nodes.includes(this.selectedNode)) this.selectedNode = null;
+    if (this.activeRow && !this.rowIndices.has(this.activeRow)) this.activeRow = null;
+    if (this.hoveredRow && !this.rowIndices.has(this.hoveredRow)) this.hoveredRow = null;
   }
 
   getState(): ViewportState {
     return this.state;
   }
 
-  getHoveredRowIndex(): number {
-    return this.hoveredRowIndex;
+  getInteractionState(): CanvasInteractionState {
+    return {
+      hoveredRow: this.hoveredRow,
+      focusedRow: this.isKeyboardActive ? this.activeRow : null,
+      selectedNode: this.selectedNode,
+    };
   }
 
-  getSelectedNodeIndex(): number {
-    return this.selectedNodeIndex;
+  getSelectedNode(): GraphNode | null {
+    return this.selectedNode;
+  }
+
+  getActiveRow(): FlatRow | null {
+    return this.findFlatRow(this.activeRow);
+  }
+
+  getRowAt(clientX: number, clientY: number): FlatRow | null {
+    return this.hitTest(clientX, clientY)?.flatRow ?? null;
+  }
+
+  /** Client coordinates of a row's bottom-left corner. */
+  getRowAnchor(flatRow: FlatRow): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const { left, bottom } = this.getRowBox(flatRow);
+    return { x: rect.left + left, y: rect.top + bottom };
   }
 
   private bindEvents(): void {
@@ -83,13 +123,15 @@ export class GraphInteractions {
     document.addEventListener('mouseup', this.onMouseUp, { signal });
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false, signal });
     this.canvas.addEventListener('click', this.onClick, { signal });
+    this.canvas.addEventListener('keydown', this.onKeyDown, { signal });
+    this.canvas.addEventListener('blur', this.onBlur, { signal });
     this.canvas.addEventListener('dblclick', this.onDoubleClick, { signal });
     this.canvas.addEventListener('touchstart', this.onTouchStart, { passive: false, signal });
     this.canvas.addEventListener('touchmove', this.onTouchMove, { passive: false, signal });
     this.canvas.addEventListener('touchend', this.onTouchEnd, { signal });
   }
 
-  private hitTest(clientX: number, clientY: number): { nodeIndex: number; rowIndex: number } | null {
+  private hitTest(clientX: number, clientY: number): GraphHit | null {
     const rect = this.canvas.getBoundingClientRect();
     const gx = (clientX - rect.left - this.state.panX) / this.state.zoom;
     const gy = (clientY - rect.top - this.state.panY) / this.state.zoom;
@@ -97,26 +139,50 @@ export class GraphInteractions {
     for (let i = this.nodes.length - 1; i >= 0; i--) {
       const node = this.nodes[i];
       if (gx >= node.x && gx <= node.x + node.width && gy >= node.y && gy <= node.y + node.height) {
-        if (node.isPill) {
-          const rowIndex = this.rowIndices.get(node.rows[0]) ?? -1;
-          return { nodeIndex: i, rowIndex };
-        }
-        const relY = gy - node.y - 10; // PAD_Y = 10
-        const localRow = Math.floor(relY / 26); // ROW_H = 26
-        if (localRow >= 0 && localRow < node.rows.length) {
-          const rowIndex = this.rowIndices.get(node.rows[localRow]) ?? -1;
-          return { nodeIndex: i, rowIndex };
-        }
-        return { nodeIndex: i, rowIndex: -1 };
+        const localRow = node.isPill ? 0 : Math.floor((gy - node.y - PAD_Y) / ROW_H);
+        return { node, flatRow: this.findFlatRow(node.rows[localRow] ?? null) };
       }
     }
     return null;
   }
 
-  private onMouseDown = (e: MouseEvent): void => {
+  private findFlatRow(row: Row | null): FlatRow | null {
+    const index = row ? this.rowIndices.get(row) : undefined;
+    return index === undefined ? null : this.flatRows[index];
+  }
+
+  /** Row bounds in canvas CSS pixels. */
+  private getRowBox({ node, rowIndex }: FlatRow): {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  } {
+    const { panX, panY, zoom } = this.state;
+    const top = node.isPill ? node.y : node.y + PAD_Y + rowIndex * ROW_H;
+    const height = node.isPill ? node.height : ROW_H;
+    return {
+      left: panX + node.x * zoom,
+      right: panX + (node.x + node.width) * zoom,
+      top: panY + top * zoom,
+      bottom: panY + (top + height) * zoom,
+    };
+  }
+
+  private startPan(point: { clientX: number; clientY: number }): void {
     this.isPanning = true;
     this.didPan = false;
-    this.panStart = { x: e.clientX - this.state.panX, y: e.clientY - this.state.panY };
+    this.panOrigin = { x: this.state.panX, y: this.state.panY };
+    this.panStart = {
+      x: point.clientX - this.state.panX,
+      y: point.clientY - this.state.panY,
+    };
+  }
+
+  private onMouseDown = (e: MouseEvent): void => {
+    this.setKeyboardActive(false);
+    if (e.button === 2) return; // The right button opens the copy menu.
+    this.startPan(e);
     this.canvas.style.cursor = 'grabbing';
   };
 
@@ -124,7 +190,10 @@ export class GraphInteractions {
     if (this.isPanning) {
       const nextX = e.clientX - this.panStart.x;
       const nextY = e.clientY - this.panStart.y;
-      if (Math.abs(nextX - this.state.panX) > 2 || Math.abs(nextY - this.state.panY) > 2) {
+      if (
+        Math.abs(nextX - this.panOrigin.x) > PAN_THRESHOLD ||
+        Math.abs(nextY - this.panOrigin.y) > PAN_THRESHOLD
+      ) {
         this.didPan = true;
       }
       this.state.panX = nextX;
@@ -134,10 +203,10 @@ export class GraphInteractions {
     }
 
     const hit = this.hitTest(e.clientX, e.clientY);
-    const nextHover = hit ? hit.rowIndex : -1;
+    const nextHover = hit?.flatRow?.row ?? null;
     this.canvas.style.cursor = hit ? 'pointer' : 'grab';
-    if (nextHover !== this.hoveredRowIndex) {
-      this.hoveredRowIndex = nextHover;
+    if (nextHover !== this.hoveredRow) {
+      this.hoveredRow = nextHover;
       this.scheduleViewportChange();
     }
   };
@@ -161,52 +230,113 @@ export class GraphInteractions {
   private onClick = (e: MouseEvent): void => {
     if (this.didPan) return;
     const hit = this.hitTest(e.clientX, e.clientY);
-    if (!hit) {
-      if (this.selectedNodeIndex !== -1) {
-        this.selectedNodeIndex = -1;
-        this.scheduleViewportChange();
-      }
+    this.select(hit?.node ?? null, hit?.flatRow ?? null);
+    if (hit?.flatRow) this.toggle(hit.flatRow);
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || this.flatRows.length === 0) return;
+
+    const active = this.getActiveRow();
+    let next: FlatRow | null;
+    if (e.key === 'Home') {
+      next = this.flatRows[0];
+    } else if (e.key === 'End') {
+      next = this.flatRows[this.flatRows.length - 1];
+    } else if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' '].includes(e.key)) {
       return;
+    } else if (!active) {
+      // The first key press only shows where the keyboard cursor is.
+      next = this.selectedNode ? this.findFlatRow(this.selectedNode.rows[0] ?? null) : null;
+      next ??= this.flatRows[0];
+    } else {
+      next = this.applyKey(e.key, active);
     }
 
-    this.selectedNodeIndex = hit.nodeIndex;
-    if (hit.rowIndex >= 0 && hit.rowIndex < this.flatRows.length) {
-      const fr = this.flatRows[hit.rowIndex];
-      this.onSelectPath?.(fr.path);
-      const anchorNode = fr.node;
-      const oldX = anchorNode.x;
-      const oldY = anchorNode.y;
-      if (toggleRow(fr)) {
-        this.onToggleRow(fr.row);
-        const dx = (oldX - anchorNode.x) * this.state.zoom;
-        const dy = (oldY - anchorNode.y) * this.state.zoom;
-        if (dx !== 0 || dy !== 0) {
-          this.state.panX += dx;
-          this.state.panY += dy;
-          this.applyTransform();
-        }
-        return;
-      }
-    } else {
-      const node = this.nodes[hit.nodeIndex];
-      if (node) this.onSelectPath?.(node.path);
-    }
-    this.scheduleViewportChange();
+    e.preventDefault();
+    this.setKeyboardActive(true);
+    if (!next) return;
+    if (next !== active) this.select(next.node, next);
+    this.revealRow(next);
+    this.callbacks.onAnnounce?.(this.describeRow(next));
   };
+
+  /** Apply a navigation key and return the row that is active afterwards. */
+  private applyKey(key: string, active: FlatRow): FlatRow | null {
+    const index = this.flatRows.indexOf(active);
+    const canExpand = isExpandable(active.row);
+    const isExpanded = canExpand && Boolean(active.row.isExpanded);
+
+    if (key === 'ArrowUp') return this.flatRows[index - 1] ?? active;
+    if (key === 'ArrowDown' || (key === 'ArrowRight' && isExpanded)) {
+      return this.flatRows[index + 1] ?? active;
+    }
+    if (key === 'ArrowLeft' && !isExpanded) {
+      return this.flatRows.find(({ row }) => row.children?.includes(active.node)) ?? active;
+    }
+    if (canExpand) this.toggle(active);
+    return this.getActiveRow();
+  }
+
+  private onBlur = (): void => {
+    this.setKeyboardActive(false);
+  };
+
+  private setKeyboardActive(isActive: boolean): void {
+    if (this.isKeyboardActive === isActive) return;
+    this.isKeyboardActive = isActive;
+    this.scheduleViewportChange();
+  }
+
+  private select(node: GraphNode | null, flatRow: FlatRow | null): void {
+    const isNewNode = node !== this.selectedNode;
+    this.selectedNode = node;
+    this.activeRow = flatRow?.row ?? null;
+    this.scheduleViewportChange();
+    if (!node) return;
+    if (isNewNode) this.callbacks.onSelectNode?.(node);
+    this.callbacks.onSelectPath?.(flatRow?.path ?? node.path);
+  }
+
+  /** Toggle a branch while keeping its card at the same place on screen. */
+  private toggle(flatRow: FlatRow): void {
+    const { node } = flatRow;
+    const { x, y } = node;
+    if (!toggleRow(flatRow)) return;
+    this.callbacks.onToggleRow();
+    this.state.panX += (x - node.x) * this.state.zoom;
+    this.state.panY += (y - node.y) * this.state.zoom;
+    this.applyTransform();
+  }
+
+  /** Pan just far enough to bring a row into view. */
+  private revealRow(flatRow: FlatRow): void {
+    const { width, height } = this.canvas.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+    const { left, right, top, bottom } = this.getRowBox(flatRow);
+    // The left and top edges win when a row is larger than the viewport.
+    const dx = Math.max(REVEAL_MARGIN - left, Math.min(0, width - REVEAL_MARGIN - right));
+    const dy = Math.max(REVEAL_MARGIN - top, Math.min(0, height - REVEAL_MARGIN - bottom));
+    if (dx === 0 && dy === 0) return;
+    this.state.panX += dx;
+    this.state.panY += dy;
+    this.applyTransform();
+  }
+
+  private describeRow({ row }: FlatRow): string {
+    const label = row.key === null ? row.value : `${row.key}: ${row.value}`;
+    if (!isExpandable(row)) return label;
+    return `${label}, ${row.isExpanded ? 'expanded' : 'collapsed'}`;
+  }
 
   private onDoubleClick = (e: MouseEvent): void => {
     const hit = this.hitTest(e.clientX, e.clientY);
-    if (!hit) return;
-    const node = this.nodes[hit.nodeIndex];
-    if (node) this.centerOnNode(node);
+    if (hit) this.centerOnNode(hit.node);
   };
 
   private onTouchStart = (e: TouchEvent): void => {
     if (e.touches.length === 1) {
-      const touch = e.touches[0];
-      this.isPanning = true;
-      this.didPan = false;
-      this.panStart = { x: touch.clientX - this.state.panX, y: touch.clientY - this.state.panY };
+      this.startPan(e.touches[0]);
     }
   };
 
@@ -238,7 +368,7 @@ export class GraphInteractions {
     if (this.viewportFrame !== null) return;
     this.viewportFrame = requestAnimationFrame(() => {
       this.viewportFrame = null;
-      this.onViewportChange();
+      this.callbacks.onViewportChange();
     });
   }
 
@@ -299,8 +429,8 @@ export class GraphInteractions {
       const scaleY = (availH - padding * 2) / bounds.height;
       const zoom = Math.max(MIN_ZOOM, Math.min(1.2, Math.min(scaleX, scaleY)));
       this.state.zoom = zoom;
-      this.state.panX = padding - bounds.minX * zoom + (availW - bounds.width * zoom) / 2;
-      this.state.panY = padding - bounds.minY * zoom + (availH - bounds.height * zoom) / 2;
+      this.state.panX = -bounds.minX * zoom + (availW - bounds.width * zoom) / 2;
+      this.state.panY = -bounds.minY * zoom + (availH - bounds.height * zoom) / 2;
     }
     this.applyTransform();
   }
