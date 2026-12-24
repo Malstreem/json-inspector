@@ -871,6 +871,100 @@ input {
 }
 
 /* ===== Fetch Dialog ===== */
+.share-dialog {
+  max-width: 520px;
+}
+
+.share-dialog [hidden] {
+  display: none;
+}
+
+.share-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.share-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.share-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.share-option input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.share-option small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+
+.share-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.share-expiry select {
+  margin-left: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.share-expiry:has(select:disabled) {
+  opacity: 0.5;
+}
+
+.share-dialog .action-btn:disabled {
+  opacity: 0.5;
+}
+
+.share-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+#share-owned h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#share-owned-list {
+  max-height: 140px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+#share-owned-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .fetch-dialog {
   max-width: 520px;
 }

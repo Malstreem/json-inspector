@@ -5,14 +5,17 @@
 const HASH_PREFIX = '#data=';
 const MAX_SHARE_PAYLOAD_BYTES = 64 * 1024; // 64 KB limit for safe browser URLs
 
+/** Matches a 256-bit key in base64url, as placed in the fragment of encrypted share links. */
+const KEY_HASH_PATTERN = /^#key=([A-Za-z0-9_-]{43})$/;
+
 /**
- * Encode a string to URL-safe base64.
+ * Encode bytes to URL-safe base64.
  */
-export function stringToBase64Url(str: string): string {
-  const bytes = new TextEncoder().encode(str);
+export function bytesToBase64Url(bytes: Uint8Array): string {
+  const chunkSize = 0x8000; // Stay below the engine's limit on call arguments
   let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary)
     .replace(/\+/g, '-')
@@ -21,9 +24,16 @@ export function stringToBase64Url(str: string): string {
 }
 
 /**
- * Decode a URL-safe base64 string.
+ * Encode a string to URL-safe base64.
  */
-export function base64UrlToString(base64url: string): string {
+export function stringToBase64Url(str: string): string {
+  return bytesToBase64Url(new TextEncoder().encode(str));
+}
+
+/**
+ * Decode URL-safe base64 to bytes.
+ */
+export function base64UrlToBytes(base64url: string): Uint8Array<ArrayBuffer> {
   let base64 = base64url.replace(/-/g, '+').replace(/_/g, '/');
   while (base64.length % 4) {
     base64 += '=';
@@ -33,7 +43,14 @@ export function base64UrlToString(base64url: string): string {
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+/**
+ * Decode a URL-safe base64 string.
+ */
+export function base64UrlToString(base64url: string): string {
+  return new TextDecoder().decode(base64UrlToBytes(base64url));
 }
 
 /**
@@ -47,6 +64,7 @@ export function createShareUrl(jsonContent: string): { url: string; byteLength: 
 
   const encoded = stringToBase64Url(jsonContent);
   const url = new URL(window.location.href);
+  url.searchParams.delete('s'); // The document is in the hash, not on the server
   url.hash = `data=${encoded}`;
   return { url: url.toString(), byteLength, isTooLarge: false };
 }
@@ -85,11 +103,23 @@ export function getShareIdFromUrl(search: string = window.location.search): stri
 }
 
 /**
- * Build a short shareable URL pointing to a stored backend snippet (`?s=<id>`).
+ * Extract the decryption key (`#key=<key>`) of an encrypted share from the URL hash.
  */
-export function createShortShareUrl(id: string, href: string = window.location.href): string {
+export function getShareKeyFromHash(hash: string = window.location.hash): string | null {
+  return KEY_HASH_PATTERN.exec(hash)?.[1] ?? null;
+}
+
+/**
+ * Build a link to an encrypted share: `?s=<id>#key=<key>`.
+ * The key sits in the hash because browsers never send that part to a server.
+ */
+export function createEncryptedShareUrl(
+  id: string,
+  key: string,
+  href: string = window.location.href
+): string {
   const url = new URL(href);
-  url.hash = '';
+  url.hash = `key=${key}`;
   url.searchParams.set('s', id);
   return url.toString();
 }

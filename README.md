@@ -61,11 +61,40 @@ Open the local URL printed by Vite (by default, `http://localhost:3000`).
   `Ctrl+Alt+C` (`⌘+Option+C` on macOS) to copy its path.
 - Open `.json` and `.geojson` files.
 - Export the graph as an SVG image.
+- Share a document as an encrypted upload that expires, or entirely inside the link.
 - Built-in Keyboard Shortcuts & Help dialog (press `?` or click the toolbar icon).
 - Ready to load as a Chrome Extension in Chrome Side Panel or Chrome DevTools.
 
 The graph is cleared when the editor contains invalid JSON, so it never appears
 to represent data that failed to parse.
+
+## Backend (optional)
+
+The editor works without a backend. The server in `server/` adds encrypted share links and a
+proxy for fetching URLs that block cross-origin requests.
+
+1. Create `.env` in the project root containing `POSTGRES_PASSWORD=<a password>`, then start
+   PostgreSQL with `docker compose up -d`.
+2. Copy `server/.env.example` to `server/.env` and put the same password in `DATABASE_URL`.
+3. In `server/`, run `npm ci`, then `npm run db:push` to create the tables, then `npm run dev`.
+
+If the database already holds shares stored as `jsonb`, run
+`server/sql/share-content-to-text.sql` before `npm run db:push`.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/share` | Store `{ ciphertext, expiresIn }`; returns the ID and a delete token |
+| `GET /api/share/:id` | Return the ciphertext, or 404 once expired |
+| `DELETE /api/share/:id` | Delete, given `Authorization: Bearer <delete token>` |
+| `GET /api/fetch?url=` | Fetch a public URL on the browser's behalf |
+| `GET /api/health` | Report whether the database is reachable |
+
+Documents are encrypted in the browser with AES-256-GCM. A share link looks like
+`/?s=<id>#key=<key>`; browsers never send the part after `#`, so the server cannot decrypt
+what it stores. Anyone who has the full link can read the document.
+
+Requests are rate limited per IP address, in memory, so limits reset on restart and are not
+shared between several server instances. Set `TRUST_PROXY_HOPS` when running behind a proxy.
 
 ## Source structure
 

@@ -1,16 +1,13 @@
-import { Transform } from 'class-transformer';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
-import { LIMITS } from '../../constants.js';
+import { IsIn, IsString } from 'class-validator';
+import { SHARE_LIFETIMES_MS, type ShareLifetime } from '../../constants.js';
 
 export class CreateShareDto {
-  @IsOptional()
-  @IsString()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
-  @MinLength(1)
-  @MaxLength(LIMITS.MAX_TITLE_LENGTH)
-  title?: string;
+  /** The document, already encrypted by the browser, as base64url text. */
+  @IsString({ message: 'ciphertext must be a string' })
+  ciphertext!: string;
 
-  /** The JSON document as raw text, so it is stored exactly as written. */
-  @IsString({ message: 'content must be a string of JSON text' })
-  content!: string;
+  @IsIn(Object.keys(SHARE_LIFETIMES_MS), {
+    message: `expiresIn must be one of: ${Object.keys(SHARE_LIFETIMES_MS).join(', ')}`,
+  })
+  expiresIn!: ShareLifetime;
 }
