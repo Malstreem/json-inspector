@@ -4,9 +4,10 @@ import {
   stringToBase64Url,
   base64UrlToString,
   createShareUrl,
-  createShortShareUrl,
+  createEncryptedShareUrl,
   getJsonFromHash,
   getShareIdFromUrl,
+  getShareKeyFromHash,
 } from '../url-share';
 
 describe('url-share', () => {
@@ -51,8 +52,12 @@ describe('url-share', () => {
     expect(getShareIdFromUrl('?s=abc_123-XY')).toBe('abc_123-XY');
     expect(getShareIdFromUrl('?s=bad$id')).toBeNull();
     expect(getShareIdFromUrl('')).toBeNull();
-    expect(createShortShareUrl('abc12345', 'http://localhost:3000/#data=old')).toBe(
-      'http://localhost:3000/?s=abc12345'
-    );
+
+    const key = 'k'.repeat(43);
+    const url = createEncryptedShareUrl('abc12345', key, 'http://localhost:3000/#data=old');
+    expect(url).toBe(`http://localhost:3000/?s=abc12345#key=${key}`);
+    expect(getShareKeyFromHash(new URL(url).hash)).toBe(key);
+    expect(getShareKeyFromHash('#key=tooshort')).toBeNull();
+    expect(getJsonFromHash(new URL(url).hash)).toBeNull();
   });
 });

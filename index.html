@@ -68,7 +68,7 @@
           <button class="icon-btn" type="button" id="btn-diff" title="Compare / Diff JSON" aria-label="Compare JSON">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18"/><path d="M5 7h4v10H5z"/><path d="M15 7h4v10h-4z"/></svg>
           </button>
-          <button class="icon-btn" type="button" id="btn-share" title="Share via URL link" aria-label="Share via URL link">
+          <button class="icon-btn" type="button" id="btn-share" title="Share" aria-label="Share">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="18" cy="5" r="3"></circle>
               <circle cx="6" cy="12" r="3"></circle>
@@ -224,6 +224,58 @@
         </div>
         <div class="types-dialog-footer">
           <button type="button" class="action-btn" id="btn-copy-types">Copy TypeScript</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Share Dialog -->
+    <dialog id="share-dialog" class="help-dialog share-dialog" aria-labelledby="share-dialog-title" closedby="any">
+      <div class="help-dialog-content">
+        <header class="help-dialog-header">
+          <h2 id="share-dialog-title">Share JSON</h2>
+          <form method="dialog">
+            <button class="icon-btn" type="submit" aria-label="Close dialog">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </form>
+        </header>
+        <div class="share-dialog-body">
+          <label class="share-option">
+            <input type="radio" name="share-mode" id="share-mode-upload" checked />
+            <span>
+              <strong>Encrypted upload</strong>
+              <small>Encrypted in your browser, then stored on the server, which cannot read it. Up to 10 MB.</small>
+            </span>
+          </label>
+          <label class="share-option">
+            <input type="radio" name="share-mode" id="share-mode-link" />
+            <span>
+              <strong>Keep it in the link</strong>
+              <small>Nothing is uploaded, but the link is long, never expires, and cannot be deleted. Up to 64 KB.</small>
+            </span>
+          </label>
+          <div class="share-actions">
+            <label class="share-expiry">
+              Expires after
+              <select id="share-expiry">
+                <option value="1h">1 hour</option>
+                <option value="1d">1 day</option>
+                <option value="7d" selected>7 days</option>
+                <option value="30d">30 days</option>
+              </select>
+            </label>
+            <button type="button" class="action-btn" id="btn-create-share">Create link</button>
+          </div>
+          <div class="fetch-input-row" id="share-result" hidden>
+            <input type="text" id="share-result-url" readonly aria-label="Share link" />
+            <button type="button" class="action-btn" id="btn-copy-share">Copy</button>
+          </div>
+          <div id="share-status" class="fetch-status" aria-live="polite"></div>
+          <p class="share-note">Anyone with the full link can read the document.</p>
+          <section id="share-owned" hidden>
+            <h3>Active shares from this browser</h3>
+            <ul id="share-owned-list"></ul>
+          </section>
         </div>
       </div>
     </dialog>

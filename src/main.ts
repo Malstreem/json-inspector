@@ -19,13 +19,13 @@ import { BreadcrumbsView } from './ui/breadcrumbs';
 import { TypesDialogView } from './ui/types-dialog';
 import { FetchDialogView } from './ui/fetch-dialog';
 import { DiffDialogView } from './ui/diff-dialog';
+import { ShareDialogView } from './ui/share-dialog';
 import {
-  createShareUrl,
-  createShortShareUrl,
   getJsonFromHash,
   getShareIdFromUrl,
+  getShareKeyFromHash,
 } from './files/url-share';
-import { loadSnippetFromServer, saveSnippetToServer } from './files/api-client';
+import { loadShare } from './files/api-client';
 import { getSampleJSON } from './data/sample';
 
 /**
@@ -98,6 +98,23 @@ function init(): () => void {
     },
     () => editor.getValue(),
     setCopyStatus
+  );
+
+  const shareDialog = new ShareDialogView(
+    {
+      dialog: requireElement<HTMLDialogElement>('#share-dialog'),
+      modeUpload: requireElement<HTMLInputElement>('#share-mode-upload'),
+      modeLink: requireElement<HTMLInputElement>('#share-mode-link'),
+      expirySelect: requireElement<HTMLSelectElement>('#share-expiry'),
+      btnCreate: requireElement<HTMLButtonElement>('#btn-create-share'),
+      btnCopy: requireElement<HTMLButtonElement>('#btn-copy-share'),
+      resultRow: requireElement<HTMLElement>('#share-result'),
+      resultInput: requireElement<HTMLInputElement>('#share-result-url'),
+      statusEl: requireElement<HTMLElement>('#share-status'),
+      ownedSection: requireElement<HTMLElement>('#share-owned'),
+      ownedList: requireElement<HTMLElement>('#share-owned-list'),
+    },
+    () => editor.getValue()
   );
 
   const fetchDialog = new FetchDialogView(
@@ -229,7 +246,7 @@ function init(): () => void {
 
   if (shareId) {
     setCopyStatus('Loading shared snippet…', false);
-    void loadSnippetFromServer(shareId)
+    void loadShare(shareId, getShareKeyFromHash())
       .then((loaded) => {
         if (isDestroyed) return;
         editor.setValue(loaded);
@@ -243,6 +260,7 @@ function init(): () => void {
       .catch((err: unknown) => {
         if (!isDestroyed) {
           const message = err instanceof Error ? err.message : 'Failed to load shared snippet';
+          setCopyStatus('', false);
           setError(message);
         }
       });
@@ -341,43 +359,7 @@ function init(): () => void {
   buttons.types.addEventListener('click', () => typesDialog.show(), { signal });
   buttons.diff.addEventListener('click', () => diffDialog.show(), { signal });
   buttons.fetch.addEventListener('click', () => fetchDialog.show(), { signal });
-  buttons.share.addEventListener('click', () => {
-    const content = editor.getValue();
-    void (async () => {
-      let shareUrl = '';
-      let viaServer = false;
-
-      try {
-        JSON.parse(content);
-        const saved = await saveSnippetToServer(content);
-        shareUrl = createShortShareUrl(saved.id);
-        viaServer = true;
-      } catch (err) {
-        if (err instanceof SyntaxError) {
-          setError('Fix JSON syntax errors before sharing.');
-          return;
-        }
-        // Fallback to client-side URL hash when backend is unavailable
-        const result = createShareUrl(content);
-        if (result.isTooLarge) {
-          setError('Backend unreachable and document is too large for URL hash (>64 KB).');
-          return;
-        }
-        shareUrl = result.url;
-      }
-
-      try {
-        await navigator.clipboard.writeText(shareUrl);
-        history.replaceState(null, '', shareUrl);
-        setCopyStatus(
-          viaServer ? 'Short share link copied to clipboard!' : 'Share link copied to clipboard!',
-          false
-        );
-      } catch {
-        setError('Failed to copy share link');
-      }
-    })();
-  }, { signal });
+  buttons.share.addEventListener('click', () => shareDialog.show(), { signal });
 
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   searchInput.addEventListener('input', () => {

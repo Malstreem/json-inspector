@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Test } from '@nestjs/testing';
 import { fetch as undiciFetch } from 'undici';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../app.module.js';
 import { configureApp } from '../app-setup.js';
 import { DatabaseService } from '../db/database.service.js';
@@ -13,18 +13,40 @@ import {
   safeFetchJsonText,
   validatePublicUrl,
 } from '../lib/safe-fetch.js';
-import { ShareRepository, type StoredSnippet } from '../share/share.repository.js';
+import { ShareCleanupService } from '../share/share-cleanup.service.js';
+import { ShareRepository, type NewSnippet } from '../share/share.repository.js';
 
 function createMemoryRepo(): ShareRepository {
-  const store = new Map<string, StoredSnippet>();
+  const store = new Map<string, NewSnippet>();
   return {
     async insert(snippet) {
-      store.set(snippet.id, { ...snippet, createdAt: new Date('2026-01-01T00:00:00Z') });
+      store.set(snippet.id, snippet);
     },
-    async findById(id) {
-      return store.get(id) ?? null;
+    async findActive(id, now) {
+      const row = store.get(id);
+      if (!row || row.expiresAt <= now) return null;
+      const { deleteTokenHash: _hidden, ...visible } = row;
+      return { ...visible, createdAt: new Date('2026-01-01T00:00:00Z') };
+    },
+    async deleteWithToken(id, deleteTokenHash) {
+      return store.get(id)?.deleteTokenHash === deleteTokenHash && store.delete(id);
+    },
+    async deleteExpired(now) {
+      const expired = [...store.values()].filter((row) => row.expiresAt <= now);
+      expired.forEach((row) => store.delete(row.id));
+      return expired.length;
     },
   };
+}
+
+const CIPHERTEXT = 'abc-_123'.repeat(8);
+
+function postShare(baseUrl: string, body: unknown): Promise<Response> {
+  return fetch(`${baseUrl}/api/share`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
 }
 
 async function createTestServer(opts?: {
@@ -190,96 +212,98 @@ describe('NestJS API routes', () => {
     expect(downRes.status).toBe(503);
   });
 
-  it('creates, fetches, and validates shared snippets', async () => {
+  it('stores ciphertext and returns it unchanged with an expiry', async () => {
     const { app, baseUrl } = await createTestServer();
     apps.push(app);
 
-    const createRes = await fetch(`${baseUrl}/api/share`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: 'Demo', content: '{"hello":"nestjs"}' }),
-    });
+    const createRes = await postShare(baseUrl, { ciphertext: CIPHERTEXT, expiresIn: '1d' });
     expect(createRes.status).toBe(201);
-    const created = (await createRes.json()) as { id: string; sizeBytes: number };
+    const created = (await createRes.json()) as { id: string; expiresAt: string };
     expect(created.id).toMatch(/^[A-Za-z0-9_-]+$/);
+    const lifetime = new Date(created.expiresAt).getTime() - Date.now();
+    expect(lifetime).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(lifetime).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
 
     const getRes = await fetch(`${baseUrl}/api/share/${created.id}`);
     expect(getRes.status).toBe(200);
-    const fetched = (await getRes.json()) as { title: string; content: string };
-    expect(fetched.title).toBe('Demo');
-    expect(fetched.content).toBe('{"hello":"nestjs"}');
+    const loaded = (await getRes.json()) as Record<string, unknown>;
+    expect(loaded).toMatchObject({ content: CIPHERTEXT, encrypted: true });
+    expect(loaded).not.toHaveProperty('deleteTokenHash');
 
-    const invalidBodyRes = await fetch(`${baseUrl}/api/share`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: 'Missing content' }),
+    expect((await fetch(`${baseUrl}/api/share/bad$id!`)).status).toBe(400);
+    expect((await fetch(`${baseUrl}/api/share/missing_id_123`)).status).toBe(404);
+  });
+
+  it.each([
+    ['plain JSON', { ciphertext: JSON.stringify({ secret: 'x'.repeat(50) }), expiresIn: '1d' }, 400],
+    ['too little data', { ciphertext: 'abc', expiresIn: '1d' }, 400],
+    ['an unknown lifetime', { ciphertext: CIPHERTEXT, expiresIn: '10y' }, 400],
+    ['a missing lifetime', { ciphertext: CIPHERTEXT }, 400],
+    ['unknown fields', { ciphertext: CIPHERTEXT, expiresIn: '1d', title: 'Leak' }, 400],
+    ['an oversized document', { ciphertext: 'a'.repeat(13_981_100), expiresIn: '1d' }, 413],
+  ])('rejects %s', async (_label, body, status) => {
+    const { app, baseUrl } = await createTestServer();
+    apps.push(app);
+    expect((await postShare(baseUrl, body)).status).toBe(status);
+  });
+
+  it('deletes a share only with its delete token', async () => {
+    const { app, baseUrl } = await createTestServer();
+    apps.push(app);
+    const { id, deleteToken } = (await (
+      await postShare(baseUrl, { ciphertext: CIPHERTEXT, expiresIn: '7d' })
+    ).json()) as { id: string; deleteToken: string };
+    const url = `${baseUrl}/api/share/${id}`;
+    const remove = (token?: string) =>
+      fetch(url, { method: 'DELETE', headers: token ? { Authorization: `Bearer ${token}` } : {} });
+
+    expect((await remove()).status).toBe(404);
+    expect((await remove('wrong-token')).status).toBe(404);
+    expect((await fetch(url)).status).toBe(200);
+    expect((await remove(deleteToken)).status).toBe(204);
+    expect((await fetch(url)).status).toBe(404);
+  });
+
+  it('hides expired shares at once and then removes them', async () => {
+    const repo = createMemoryRepo();
+    const { app, baseUrl } = await createTestServer({ repo });
+    apps.push(app);
+    await repo.insert({
+      id: 'expired1',
+      content: CIPHERTEXT,
+      encrypted: true,
+      sizeBytes: CIPHERTEXT.length,
+      deleteTokenHash: 'hash',
+      expiresAt: new Date(Date.now() - 1000),
     });
-    expect(invalidBodyRes.status).toBe(400);
 
-    const badIdRes = await fetch(`${baseUrl}/api/share/bad$id!`);
-    expect(badIdRes.status).toBe(400);
-
-    const missingRes = await fetch(`${baseUrl}/api/share/missing_id_123`);
-    expect(missingRes.status).toBe(404);
+    expect((await fetch(`${baseUrl}/api/share/expired1`)).status).toBe(404);
+    const deleteExpired = vi.spyOn(repo, 'deleteExpired');
+    await app.get(ShareCleanupService).removeExpired();
+    await expect(deleteExpired.mock.results[0].value).resolves.toBe(1);
   });
 
-  it('returns shared documents exactly as written', async () => {
+  it('limits how often one client can create shares, without blocking health checks', async () => {
     const { app, baseUrl } = await createTestServer();
     apps.push(app);
-
-    const documents = [
-      '{ "zebra": 1, "id": 2, "apple": 3 }',
-      '"123"',
-      'null',
-      '{"constructor":"x","__proto__":{"y":1},"a":1}',
-      '{"big":12345678901234567890,"float":1.0}',
-      '{"nul":"x\\u0000y"}',
-      '['.repeat(3000) + ']'.repeat(3000),
-    ];
-    for (const content of documents) {
-      const createRes = await fetch(`${baseUrl}/api/share`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
-      });
-      expect(createRes.status).toBe(201);
-      const { id } = (await createRes.json()) as { id: string };
-      const loaded = await (await fetch(`${baseUrl}/api/share/${id}`)).json();
-      expect((loaded as { content: string }).content).toBe(content);
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt++) {
+      const res = await postShare(baseUrl, { ciphertext: CIPHERTEXT, expiresIn: '1h' });
+      statuses.push(res.status);
     }
-  });
-
-  it('rejects invalid and oversized documents', async () => {
-    const { app, baseUrl } = await createTestServer();
-    apps.push(app);
-    const post = (content: string) =>
-      fetch(`${baseUrl}/api/share`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
-      });
-
-    expect((await post('{"a":')).status).toBe(400);
-    expect((await post(`"${'x'.repeat(10 * 1024 * 1024)}"`)).status).toBe(413);
+    expect(statuses).toEqual([...Array(10).fill(201), 429]);
+    expect((await fetch(`${baseUrl}/api/health`)).status).toBe(200);
   });
 
   it('hides internal DB errors behind a generic 500 response', async () => {
-    const brokenRepo: ShareRepository = {
-      async insert() {
-        throw new Error('password authentication failed for user inspector');
-      },
-      async findById() {
-        return null;
-      },
+    const brokenRepo = createMemoryRepo();
+    brokenRepo.insert = async () => {
+      throw new Error('password authentication failed for user inspector');
     };
     const { app, baseUrl } = await createTestServer({ repo: brokenRepo });
     apps.push(app);
 
-    const res = await fetch(`${baseUrl}/api/share`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: '{"a":1}' }),
-    });
+    const res = await postShare(baseUrl, { ciphertext: CIPHERTEXT, expiresIn: '1d' });
     expect(res.status).toBe(500);
     const body = (await res.json()) as { message: string };
     expect(body.message).toBe('Internal server error');
