@@ -12,11 +12,10 @@ export async function saveSnippetToServer(
   jsonContent: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<{ id: string; sizeBytes: number }> {
-  const data: unknown = JSON.parse(jsonContent);
   const response = await fetchImpl(`${getApiBaseUrl()}/api/share`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data }),
+    body: JSON.stringify({ content: jsonContent }),
   });
 
   if (!response.ok) {
@@ -37,8 +36,8 @@ export async function loadSnippetFromServer(
     throw new Error(payload?.error ?? `Failed to load snippet (HTTP ${response.status})`);
   }
 
-  const payload = (await response.json()) as { data: unknown };
-  return JSON.stringify(payload.data, null, 2);
+  const payload = (await response.json()) as { content: string };
+  return payload.content;
 }
 
 export async function fetchViaProxy(

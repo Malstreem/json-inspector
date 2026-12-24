@@ -2,21 +2,23 @@ import { describe, expect, it, vi } from 'vitest';
 import { fetchViaProxy, loadSnippetFromServer, saveSnippetToServer } from '../api-client';
 
 describe('api-client', () => {
-  it('saves and loads snippets via /api/share', async () => {
+  it('saves and loads snippets via /api/share without altering the text', async () => {
+    const source = '{ "z": 12345678901234567890, "a": 1.0 }';
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ id: 'abc12345', sizeBytes: 15 }), { status: 201 })
+        new Response(JSON.stringify({ id: 'abc12345', sizeBytes: 39 }), { status: 201 })
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ id: 'abc12345', data: { ok: true } }), { status: 200 })
+        new Response(JSON.stringify({ id: 'abc12345', content: source }), { status: 200 })
       );
 
-    const saved = await saveSnippetToServer('{"ok":true}', fetchMock as unknown as typeof fetch);
-    expect(saved).toEqual({ id: 'abc12345', sizeBytes: 15 });
+    const saved = await saveSnippetToServer(source, fetchMock as unknown as typeof fetch);
+    expect(saved).toEqual({ id: 'abc12345', sizeBytes: 39 });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({ content: source });
 
     const loaded = await loadSnippetFromServer('abc12345', fetchMock as unknown as typeof fetch);
-    expect(loaded).toBe(JSON.stringify({ ok: true }, null, 2));
+    expect(loaded).toBe(source);
   });
 
   it('fetches remote URLs via /api/fetch proxy', async () => {

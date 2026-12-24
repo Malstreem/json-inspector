@@ -5,7 +5,7 @@ import { DEFAULTS, LIMITS } from './constants.js';
 export function configureApp(app: INestApplication): void {
   app.setGlobalPrefix('api');
 
-  app.use(express.json({ limit: LIMITS.MAX_SHARE_BYTES }));
+  app.use(express.json({ limit: LIMITS.MAX_SHARE_BODY_BYTES }));
 
   const corsOrigins = process.env.CORS_ORIGIN?.split(',')
     .map((o) => o.trim())

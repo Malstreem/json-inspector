@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsDefined, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { LIMITS } from '../../constants.js';
 
 export class CreateShareDto {
@@ -10,6 +10,7 @@ export class CreateShareDto {
   @MaxLength(LIMITS.MAX_TITLE_LENGTH)
   title?: string;
 
-  @IsDefined({ message: 'JSON data is required' })
-  data!: unknown;
+  /** The JSON document as raw text, so it is stored exactly as written. */
+  @IsString({ message: 'content must be a string of JSON text' })
+  content!: string;
 }

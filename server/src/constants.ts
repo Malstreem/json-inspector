@@ -21,6 +21,8 @@ export type HttpErrorStatus =
 
 export const LIMITS = {
   MAX_SHARE_BYTES: 10 * 1024 * 1024, // 10MB
+  // The document travels as a JSON string, where escaping can double its size.
+  MAX_SHARE_BODY_BYTES: 2 * 10 * 1024 * 1024 + 4096,
   MAX_FETCH_BYTES: 5 * 1024 * 1024, // 5MB
   FETCH_TIMEOUT_MS: 10_000,
   MAX_TITLE_LENGTH: 120,
